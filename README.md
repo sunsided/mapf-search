@@ -70,7 +70,8 @@ mapf-search = "0.1"
   agents with goals, fewest moves for the idle ones given those paths (`focbs`,
   `focbs_with`, `UaInstance`)
 - ECBS, bounded-suboptimal, focal search at both levels (`ecbs`)
-- PBS, priority-based search: fast, neither optimal nor complete (`pbs`)
+- PBS, priority-based search: fast, neither optimal nor complete (`pbs`), also with lazy
+  child generation, which replans a child only when the search explores it (`pbs_lazy`)
 - PIBT, priority inheritance with backtracking: plans one time step for all agents at a
   time, very fast, neither optimal nor complete (`pibt`)
 - PIBT\*_T, PIBT for robots that face a heading, move only forward and need time to turn in

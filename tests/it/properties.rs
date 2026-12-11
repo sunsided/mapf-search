@@ -279,6 +279,13 @@ proptest! {
         check(&grid, &agents, Solver::Pbs(objective))?;
     }
 
+    /// Lazy PBS plans are valid and no cheaper than the optimum, for both objectives; lazy
+    /// PBS may give up.
+    #[test]
+    fn pbs_lazy_plans_are_valid((grid, agents) in instance(), objective in objective()) {
+        check(&grid, &agents, Solver::PbsLazy(objective))?;
+    }
+
     /// ECBS with `w = 1` is optimal, for both objectives.
     #[test]
     fn ecbs_with_weight_one_is_optimal((grid, agents) in instance(), objective in objective()) {

@@ -6,7 +6,7 @@ use heuristic_search::Limits;
 use mapf_search::{
     AdjacencyList, AdppConfig, Agent, CbsConfig, Graph, Grid, Instance, Lns2Config, MStarConfig,
     MapfResult, Objective, Outcome, Weight, WhcaConfig, adpp, ca_star, cbs_id, cbs_with, ecbs,
-    epea, icts, lns2, mstar_with, pbs, pibt, rendezvous, whca_star,
+    epea, icts, lns2, mstar_with, pbs, pbs_lazy, pibt, rendezvous, whca_star,
 };
 
 use crate::oracle::{assert_valid_plan, optimal_cost};
@@ -22,6 +22,9 @@ pub enum Solver {
     Ecbs(Objective, Weight),
     /// PBS; no guarantee, incomplete.
     Pbs(Objective),
+    /// PBS with lazy child generation; no guarantee, incomplete. It does not order its
+    /// children by the objective; the objective is the one its plans are checked against.
+    PbsLazy(Objective),
     /// ICTS; optimal for its objective.
     Icts(Objective),
     /// M*, basic or recursive; optimal for its objective.
@@ -59,13 +62,14 @@ impl Solver {
     }
 
     /// Every solver in a representative configuration, for `objective`.
-    pub fn all_for(objective: Objective) -> [Self; 16] {
+    pub fn all_for(objective: Objective) -> [Self; 17] {
         [
             Self::Cbs(CbsConfig::plain(objective)),
             Self::Cbs(CbsConfig::improved(objective)),
             Self::CbsId(CbsConfig::improved(objective)),
             Self::Ecbs(objective, Weight::new(3, 2)),
             Self::Pbs(objective),
+            Self::PbsLazy(objective),
             Self::Icts(objective),
             Self::MStar(MStarConfig::basic(objective)),
             Self::MStar(MStarConfig::recursive(objective)),
@@ -88,6 +92,7 @@ impl Solver {
             Self::CbsId(config) => cbs_id(instance, config, limits),
             Self::Ecbs(objective, weight) => ecbs(instance, objective, weight, limits),
             Self::Pbs(objective) => pbs(instance, objective, limits),
+            Self::PbsLazy(_) => pbs_lazy(instance, limits),
             Self::Icts(objective) => icts(instance, objective, limits),
             Self::MStar(config) => mstar_with(instance, config, limits),
             Self::Epea(objective) => epea(instance, objective, limits),
@@ -126,6 +131,7 @@ impl Solver {
             Self::MStar(config) => config.objective,
             Self::Ecbs(objective, _)
             | Self::Pbs(objective)
+            | Self::PbsLazy(objective)
             | Self::Icts(objective)
             | Self::Epea(objective)
             | Self::Lns2(objective)
@@ -146,6 +152,7 @@ impl Solver {
             }
             Self::Ecbs(_, weight) => Some((weight.numerator(), weight.denominator())),
             Self::Pbs(_)
+            | Self::PbsLazy(_)
             | Self::Lns2(_)
             | Self::Pibt(_)
             | Self::CaStar(_)
@@ -161,6 +168,7 @@ impl Solver {
         !matches!(
             self,
             Self::Pbs(_)
+                | Self::PbsLazy(_)
                 | Self::Lns2(_)
                 | Self::Pibt(_)
                 | Self::CaStar(_)
