@@ -18,7 +18,9 @@ needs before it can be merged.
    - [typos](https://github.com/crate-ci/typos);
    - [mermaid-cli](https://github.com/mermaid-js/mermaid-cli) when changing diagrams;
    - [actionlint](https://github.com/rhysd/actionlint) and [zizmor](https://docs.zizmor.sh/);
-   - nightly Rust plus [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) for fuzzing.
+   - nightly Rust plus [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) for fuzzing;
+   - [Node](https://nodejs.org/) 20 or newer, [wasm-pack](https://github.com/wasm-bindgen/wasm-pack)
+     and the target `wasm32-unknown-unknown` for the JavaScript bindings.
 4. Install the git hooks with [prek](https://prek.j178.dev/) (`prek install`), or with
    `pre-commit install`. Fast checks run on commit; clippy and tests run on push.
 
@@ -34,6 +36,7 @@ needs before it can be merged.
 | `task bench` | Benchmarks |
 | `task test:prop` | Property tests with 10000 cases (`PROPTEST_CASES`) |
 | `task fuzz:smoke` | Run every fuzz target briefly (needs nightly) |
+| `task wasm:test` | Build the npm package and compare every solver with the native crate |
 | `task clean` | Remove build output (fuzz corpora and crash artifacts are kept) |
 
 ## Code style
@@ -47,6 +50,14 @@ needs before it can be merged.
 - Unsafe code is forbidden unless a crate explicitly documents why it needs it.
 - README and doc links use absolute URLs (crates.io renders READMEs outside GitHub).
   Mermaid diagrams are welcome.
+
+## JavaScript bindings
+
+`wasm/` is a separate workspace with the bindings behind the npm package. It must offer
+everything the crate does: `wasm/tests/coverage.test.js` fails when `src/lib.rs` exports
+something without a counterpart. For a new solver, add the function in `wasm/src/solvers.rs`,
+its declaration in `wasm/index.d.ts`, the export in `wasm/index.js` and a case in
+`wasm/examples/golden.rs`.
 
 ## Branches
 
