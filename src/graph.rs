@@ -321,4 +321,34 @@ mod tests {
         assert_eq!(copied.offsets, transposed.offsets);
         assert_eq!(copied.sources, transposed.sources);
     }
+
+    /// An undirected graph whose out-neighbour lists are in no particular order.
+    struct Unsorted(AdjacencyList);
+
+    impl Graph for Unsorted {
+        fn vertex_count(&self) -> usize {
+            self.0.vertex_count()
+        }
+
+        fn neighbors(&self, vertex: Vertex, emit: impl FnMut(Vertex)) {
+            self.0.neighbors(vertex, emit);
+        }
+
+        fn is_undirected(&self) -> bool {
+            true
+        }
+    }
+
+    /// The copy matches the transpose also when the lists are not sorted: each vertex keeps
+    /// its own list, which on an undirected graph holds its in-neighbours.
+    #[test]
+    fn reversing_unsorted_lists_matches_the_transpose() {
+        let edges = [(1, 0), (3, 0), (2, 0), (2, 1), (3, 1)];
+        let graph = Unsorted(AdjacencyList::undirected(4, &edges));
+        let copied = Predecessors::reverse(&Successors::new(&graph));
+        let transposed = Predecessors::new(&graph);
+
+        assert_eq!(copied.offsets, transposed.offsets);
+        assert_eq!(copied.sources, transposed.sources);
+    }
 }
