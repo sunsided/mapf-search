@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use crate::graph::{Graph, Vertex};
 use crate::instance::AgentId;
+use crate::pibt::distances::Distances;
 use crate::pibt::swap::SwapRule;
 
 /// A fixed move: the agent must stand at the vertex at the next step.
@@ -19,7 +20,7 @@ pub(crate) struct Generator<'a, G> {
     /// The graph the agents move on.
     graph: &'a G,
     /// Distances to each agent's goal, indexed by agent.
-    distances: &'a [Vec<Option<u32>>],
+    distances: &'a Distances,
     /// Where each agent is at the current step, indexed by agent.
     here: Vec<Vertex>,
     /// Where each agent is at the next step, once decided, indexed by agent.
@@ -33,14 +34,20 @@ pub(crate) struct Generator<'a, G> {
     /// How many times an agent was planned, those after an inheritance included, over all
     /// steps.
     pub(crate) decisions: u64,
+    /// Candidate lists not in use, kept for reuse: [`Generator::plan`] takes one per call
+    /// and recurses, so it needs one per level.
+    pool: Vec<Vec<Vertex>>,
+    /// Scratch for [`Generator::candidates`]: each candidate's sort key and vertex.
+    keys: Vec<(u32, usize, bool, Vertex)>,
+    /// Scratch for [`Generator::candidates`]: the agents next to the mover and their
+    /// distance to their goals.
+    nearby: Vec<(AgentId, Option<u32>)>,
 }
 
 impl<'a, G: Graph> Generator<'a, G> {
     /// A generator for `agents` agents on `graph`, which move towards the goals that
     /// `distances` (indexed by agent) measure.
-    pub(crate) fn new(graph: &'a G, distances: &'a [Vec<Option<u32>>]) -> Self {
-        let agents = distances.len();
-
+    pub(crate) fn new(graph: &'a G, distances: &'a Distances, agents: usize) -> Self {
         Self {
             graph,
             distances,
@@ -49,6 +56,9 @@ impl<'a, G: Graph> Generator<'a, G> {
             reserved: vec![None; graph.vertex_count()],
             occupant: vec![None; graph.vertex_count()],
             decisions: 0,
+            pool: Vec::new(),
+            keys: Vec::new(),
+            nearby: Vec::new(),
         }
     }
 
@@ -143,13 +153,28 @@ impl<'a, G: Graph> Generator<'a, G> {
     fn plan(&mut self, agent: AgentId, pusher: Option<AgentId>) -> bool {
         self.decisions += 1;
 
-        let mut candidates = self.candidates(agent);
-        let partner = self.swap_partner(agent, &candidates);
+        let mut candidates = self.pool.pop().unwrap_or_default();
+        self.candidates(agent, &mut candidates);
+        let moved = self.take_candidate(agent, pusher, &mut candidates);
+        self.pool.push(candidates);
+
+        moved
+    }
+
+    /// Tries the `candidates` of `agent`, best first, as [`Generator::plan`] describes;
+    /// returns `true` if it found a vertex other than staying stuck.
+    fn take_candidate(
+        &mut self,
+        agent: AgentId,
+        pusher: Option<AgentId>,
+        candidates: &mut [Vertex],
+    ) -> bool {
+        let partner = self.swap_partner(agent, candidates);
         if partner.is_some() {
             candidates.reverse();
         }
 
-        for (index, vertex) in candidates.into_iter().enumerate() {
+        for (index, &vertex) in candidates.iter().enumerate() {
             if self.reserved[vertex].is_some() || self.swaps(agent, vertex) {
                 continue;
             }
@@ -206,46 +231,46 @@ impl<'a, G: Graph> Generator<'a, G> {
         self.reserved[vertex] = Some(agent);
     }
 
-    /// The vertices `agent` may take next, best first: its own and its neighbours from
-    /// which the goal is reachable, by distance to the goal, then by hindrance (fewer
-    /// first), unoccupied ones first, then by id.
-    fn candidates(&self, agent: AgentId) -> Vec<Vertex> {
+    /// Fills `out` with the vertices `agent` may take next, best first: its own and its
+    /// neighbours from which the goal is reachable, by distance to the goal, then by
+    /// hindrance (fewer first), unoccupied ones first, then by id.
+    ///
+    /// The hindrance of a vertex (`LaCAM3`'s tie-break) counts the agents next to the mover
+    /// for which the vertex is closer to their goal than their own vertex, so that the move
+    /// may stand in their way.
+    fn candidates(&mut self, agent: AgentId, out: &mut Vec<Vertex>) {
         let here = self.here[agent];
-        let distances = &self.distances[agent];
-        let mut neighbors = Vec::new();
+        let (distances, positions, occupant) = (self.distances, &self.here, &self.occupant);
+
+        let nearby = &mut self.nearby;
+        nearby.clear();
         self.graph.neighbors(here, |next| {
-            if let Some(other) = self.occupant[next].filter(|&other| other != agent) {
-                neighbors.push(other);
+            if let Some(other) = occupant[next].filter(|&other| other != agent) {
+                nearby.push((other, distances.get(other, positions[other])));
             }
         });
 
-        let mut candidates = vec![here];
-        self.graph.neighbors(here, |next| candidates.push(next));
-        candidates.retain(|&vertex| distances[vertex].is_some());
-        candidates.sort_by_key(|&vertex| {
-            (
-                distances[vertex],
-                self.hindrance(&neighbors, vertex),
-                self.occupant[vertex].is_some(),
-                vertex,
-            )
-        });
+        let keys = &mut self.keys;
+        keys.clear();
+        let mut add = |vertex: Vertex| {
+            let Some(distance) = distances.get(agent, vertex) else {
+                return;
+            };
 
-        candidates
-    }
+            let hindrance = nearby
+                .iter()
+                .filter(|&&(other, at)| {
+                    positions[other] != vertex && distances.get(other, vertex) < at
+                })
+                .count();
+            keys.push((distance, hindrance, occupant[vertex].is_some(), vertex));
+        };
+        add(here);
+        self.graph.neighbors(here, &mut add);
+        keys.sort_unstable();
 
-    /// The hindrance of a move to `vertex` (`LaCAM3`'s tie-break): how many of the agents
-    /// next to the mover, `neighbors`, `vertex` is closer to the goal of than their own
-    /// vertex, so that the move may stand in their way.
-    fn hindrance(&self, neighbors: &[AgentId], vertex: Vertex) -> usize {
-        neighbors
-            .iter()
-            .filter(|&&other| {
-                let at = self.here[other];
-                let distances = &self.distances[other];
-                at != vertex && distances[vertex] < distances[at]
-            })
-            .count()
+        out.clear();
+        out.extend(keys.iter().map(|&(.., vertex)| vertex));
     }
 }
 
@@ -269,10 +294,10 @@ impl<G: Graph> SwapRule for Generator<'_, G> {
     }
 
     fn is_goal(&self, agent: AgentId, vertex: Vertex) -> bool {
-        self.distances[agent][vertex] == Some(0)
+        self.distances.get(agent, vertex) == Some(0)
     }
 
     fn least(&self, agent: AgentId, vertex: Vertex) -> u32 {
-        self.distances[agent][vertex].unwrap_or(u32::MAX)
+        self.distances.get(agent, vertex).unwrap_or(u32::MAX)
     }
 }

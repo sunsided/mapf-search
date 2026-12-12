@@ -124,6 +124,7 @@ pub(crate) fn distances_to<G: Graph + ?Sized>(graph: &G, target: Vertex) -> Vec<
 
 /// The in-neighbours of every vertex, in compressed form: one list of all of them, grouped
 /// by vertex, and the start of each vertex's group. Two allocations for the whole graph.
+#[derive(Debug)]
 pub(crate) struct Predecessors {
     /// The start of each vertex's in-neighbours in [`Predecessors::sources`], indexed by
     /// vertex, and the total count at the end. Never empty, ascending.

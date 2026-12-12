@@ -29,8 +29,10 @@ impl<G: Graph> Search<'_, G> {
     pub(super) fn lower_bound(&self, config: &[Vertex]) -> u64 {
         config
             .iter()
-            .zip(self.distances)
-            .map(|(&vertex, distances)| u64::from(distances[vertex].unwrap_or(u32::MAX)))
+            .enumerate()
+            .map(|(agent, &vertex)| {
+                u64::from(self.distances.get(agent, vertex).unwrap_or(u32::MAX))
+            })
             .sum()
     }
 

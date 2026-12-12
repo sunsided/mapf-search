@@ -44,8 +44,8 @@ use heuristic_search::{Budget, Stats};
 
 use crate::graph::{Graph, Vertex};
 use crate::instance::{AgentId, Instance};
-use crate::low_level::distance_tables;
 use crate::path::{Path, trim_trailing_waits};
+use crate::pibt::distances::Distances;
 use crate::pibt::generator::{Fixed, Generator};
 use crate::pibt::{Priorities, all_at_goals};
 use crate::solution::{MapfResult, Outcome, Solution};
@@ -140,8 +140,8 @@ fn search<G: Graph>(
     optimize: bool,
     mut budget: impl Budget<Stats>,
 ) -> MapfResult {
-    let distances = distance_tables(instance.graph(), instance.agents());
-    let Some(start_distance) = start_distances(instance, &distances) else {
+    let distances = Distances::new(instance.graph(), instance.agents());
+    let Some(start_distance) = distances.of_starts(instance.agents()) else {
         return MapfResult {
             outcome: Outcome::Unsolvable,
             stats: Stats::default(),
@@ -151,7 +151,7 @@ fn search<G: Graph>(
     let mut search = Search {
         instance,
         distances: &distances,
-        generator: Generator::new(instance.graph(), &distances),
+        generator: Generator::new(instance.graph(), &distances, instance.agents().len()),
         optimize,
         nodes: Vec::new(),
         seen: BTreeMap::new(),
@@ -166,20 +166,6 @@ fn search<G: Graph>(
         outcome,
         stats: search.stats,
     }
-}
-
-/// Each agent's distance from its start to its goal, indexed by agent; `None` if a goal
-/// is unreachable.
-fn start_distances<G: Graph>(
-    instance: &Instance<G>,
-    distances: &[Vec<Option<u32>>],
-) -> Option<Vec<u32>> {
-    instance
-        .agents()
-        .iter()
-        .zip(distances)
-        .map(|(agent, distances)| distances[agent.start])
-        .collect()
 }
 
 /// The index of a high-level node in [`Search::nodes`].
@@ -256,7 +242,7 @@ struct Search<'a, G> {
     /// The instance being solved.
     instance: &'a Instance<G>,
     /// Distances to each agent's goal, indexed by agent.
-    distances: &'a [Vec<Option<u32>>],
+    distances: &'a Distances,
     /// Generates successor configurations.
     generator: Generator<'a, G>,
     /// `true` for `LaCAM*`, `false` for `LaCAM`.
