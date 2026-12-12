@@ -768,8 +768,9 @@ Okumura's lacam0; seed 0, lazy distance tables, one thread), on six 32x32 maps o
 Moving AI MAPF benchmark with the first 10, 50 and 100 agents of random scenarios 1 to 5,
 at a wall-clock budget of 1 s per run (release profile, shared machine). The harness lives
 outside the repository: it would add mapf-rs and the maps as test inputs. Both crates
-report the sum of costs the same way, and mapf-rs reports the sum of loss; costs below are
-the totals over the five scenarios, as sum of loss. Every plan of mapf-rs passed its own
+report the sum of costs the same way; mapf-rs also reports the sum of loss, and ours is
+computed the same way from the paths. Costs below are the totals over the five scenarios,
+as sum of loss. Every plan of mapf-rs passed its own
 validator.
 
 | map | agents | solved (ours / mapf-rs) | LaCAM first plan, ms (ours / mapf-rs) | LaCAM loss (ours / mapf-rs) | LaCAM* loss at 1 s (ours / mapf-rs) |
@@ -799,7 +800,7 @@ validator.
   faster.
 - **Quality.** On the empty, random and warehouse maps the first plans are within 4% of
   each other, and with 10 agents ours is often the cheaper one. On the room and maze maps
-  mapf-rs is 3 to 12% cheaper (maze-32-32-2, 100 agents). Both improve little in 1 s at 50
+  mapf-rs is 3% (room-32-32-4, 50 agents) to 12% (maze-32-32-2, 100 agents) cheaper. Both improve little in 1 s at 50
   and 100 agents; mapf-rs links each successor both ways, which gives its rewiring more
   edges (#44).
 - **Optimality.** With 2, 3, 5 and 10 agents (120 runs), `lacam_star` proved its plan
