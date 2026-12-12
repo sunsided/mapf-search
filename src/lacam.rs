@@ -34,14 +34,18 @@
 //!     pibt -->|new| push[push a new node] --> top
 //! ```
 
+mod configs;
+mod low;
+mod rows;
 mod star;
 
-use alloc::collections::BTreeMap;
-use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use heuristic_search::{Budget, Stats};
 
+use self::configs::Configs;
+use self::low::{LowId, LowLevel, Queue};
+use self::rows::Rows;
 use crate::graph::{Graph, Successors, Vertex};
 use crate::instance::{AgentId, Instance};
 use crate::path::{Path, trim_trailing_waits};
@@ -207,13 +211,17 @@ fn search<G: Graph>(
         optimize,
         two_way: optimize && (graph.is_undirected() || graph.is_symmetric()),
         nodes: Vec::new(),
-        seen: BTreeMap::new(),
+        configs: Configs::new(instance.agents().len()),
+        waiting: Rows::new(instance.agents().len()),
+        orders: Rows::new(instance.agents().len()),
+        low: LowLevel::new(),
+        priorities: Priorities::new(start_distance),
         goal: None,
         stats: Stats::default(),
         random: Random::new(seed),
     };
-    let start = instance.agents().iter().map(|agent| agent.start).collect();
-    search.add(start, None, Priorities::new(start_distance));
+    let start: Vec<Vertex> = instance.agents().iter().map(|agent| agent.start).collect();
+    search.add(&start, None);
     let outcome = search.run(&mut budget);
 
     MapfResult {
@@ -235,11 +243,12 @@ struct Edge {
     loss: u64,
 }
 
-/// A high-level node: a configuration and its low-level queue.
+/// A high-level node: a configuration and its low-level queue. Its configuration, waiting
+/// counts and order are in [`Search`], at its [`NodeId`], and its low-level nodes in
+/// [`Search::low`]: a search can have hundreds of thousands of nodes, and to free several
+/// allocations for each would take long after the budget ends.
 #[derive(Debug)]
 struct Node {
-    /// Each agent's vertex, indexed by agent. Shared with the key in [`Search::seen`].
-    config: Rc<[Vertex]>,
     /// The node on the cheapest known way from the start; `None` for the start. For
     /// `LaCAM`, the node this one was first generated from.
     parent: Option<NodeId>,
@@ -248,49 +257,11 @@ struct Node {
     /// A lower bound of the sum of loss from here to the goals: the sum of the agents'
     /// distances to their goals.
     h: u64,
-    /// The nodes of the successors generated from this one. Kept only by `LaCAM*`.
+    /// The nodes of the successors generated from this one. Kept only by `LaCAM*`, in an
+    /// allocation of its own, since rewiring reads them often and needs them side by side.
     neighbors: Vec<Edge>,
-    /// The priorities at this configuration.
-    priorities: Priorities,
-    /// Every agent by decreasing priority: the order in which the low level fixes moves.
-    order: Vec<AgentId>,
-    /// Every low-level node generated at this node, the root first, in the order they were
-    /// queued. Indices into it stay valid until the search ends.
-    low: Vec<Low>,
-    /// The first low-level node in [`Node::low`] not expanded yet: the queue is the rest of
-    /// the list, oldest first.
-    next: usize,
-}
-
-/// A low-level node: the fixed moves of the first [`Low::depth`] agents of the order.
-///
-/// Stored in [`Node::low`] and linked by index to the node with one move less, so that a
-/// child costs no allocation of its own and the tree is freed at once with its node.
-#[derive(Debug, Clone, Copy)]
-struct Low {
-    /// How many agents have a fixed move.
-    depth: usize,
-    /// The last fixed move; `None` at depth 0.
-    fixed: Option<Fixed>,
-    /// The low-level node with the moves fixed before the last one, in [`Node::low`].
-    /// Not used at depth 0.
-    previous: usize,
-}
-
-/// The low-level root: no move fixed.
-const ROOT: Low = Low {
-    depth: 0,
-    fixed: None,
-    previous: 0,
-};
-
-/// Fills `out` with the moves fixed at low-level node `id` of `low`, the last one first.
-fn fixed_moves(low: &[Low], mut id: usize, out: &mut Vec<Fixed>) {
-    out.clear();
-    while let Some(fixed) = low[id].fixed {
-        out.push(fixed);
-        id = low[id].previous;
-    }
+    /// The low-level nodes not expanded yet, in [`Search::low`].
+    queue: Queue,
 }
 
 /// The state of one `LaCAM` run.
@@ -311,8 +282,17 @@ struct Search<'a, G> {
     two_way: bool,
     /// Every high-level node, indexed by [`NodeId`].
     nodes: Vec<Node>,
-    /// The node of each configuration seen.
-    seen: BTreeMap<Rc<[Vertex]>, NodeId>,
+    /// The configuration of each node, and the node of each configuration seen.
+    configs: Configs,
+    /// [`Priorities::waiting`] at each node.
+    waiting: Rows<u64>,
+    /// Every agent by decreasing priority at each node: the order in which the low level
+    /// fixes moves.
+    orders: Rows<AgentId>,
+    /// The low-level nodes of all nodes, also the expanded ones.
+    low: LowLevel,
+    /// The priorities at the node added last.
+    priorities: Priorities,
     /// The node of the goal configuration, once seen.
     goal: Option<NodeId>,
     /// Counters reported in [`MapfResult::stats`].
@@ -326,7 +306,7 @@ impl<G: Graph> Search<'_, G> {
     fn run(&mut self, budget: &mut impl Budget<Stats>) -> Outcome {
         let mut stack = Vec::from([0]);
         while let Some(&id) = stack.last() {
-            if self.goal.is_none() && all_at_goals(&self.nodes[id].config, self.instance.agents()) {
+            if self.goal.is_none() && all_at_goals(self.configs.get(id), self.instance.agents()) {
                 self.goal = Some(id);
                 if !self.optimize {
                     break;
@@ -335,7 +315,7 @@ impl<G: Graph> Search<'_, G> {
                 continue;
             }
 
-            if self.nodes[id].next == self.nodes[id].low.len() || self.cannot_improve(id) {
+            if self.nodes[id].queue.is_empty() || self.cannot_improve(id) {
                 stack.pop();
                 continue;
             }
@@ -351,8 +331,10 @@ impl<G: Graph> Search<'_, G> {
                 continue;
             }
 
-            let low = self.nodes[id].next;
-            self.nodes[id].next += 1;
+            let Some(low) = self.low.pop(&mut self.nodes[id].queue) else {
+                continue;
+            };
+
             self.stats.expanded += 1;
             self.queue_children(id, low);
             self.visit_successor(id, low, &mut stack);
@@ -364,19 +346,19 @@ impl<G: Graph> Search<'_, G> {
     }
 
     /// Generates the successor of node `id` with the moves of its low-level node `low`
-    /// fixed and pushes its node on
-    /// `stack`: a new node, or a known one if it may still lead to a cheaper plan. For
-    /// `LaCAM*`, a known node is first linked to `id` and the costs are rewired.
-    fn visit_successor(&mut self, id: NodeId, low: usize, stack: &mut Vec<NodeId>) {
-        let node = &self.nodes[id];
-        fixed_moves(&node.low, low, &mut self.fixed);
-        let Some(config) = self.generator.step(&node.config, &node.order, &self.fixed) else {
+    /// fixed and pushes its node on `stack`: a new node, or a known one if it may still
+    /// lead to a cheaper plan. For `LaCAM*`, a known node is first linked to `id` and the
+    /// costs are rewired.
+    fn visit_successor(&mut self, id: NodeId, low: LowId, stack: &mut Vec<NodeId>) {
+        let order = self.orders.get(id);
+        self.low.fixed_moves(low, order, &mut self.fixed);
+        let here = self.configs.get(id);
+        let Some(config) = self.generator.step(here, order, &self.fixed) else {
             return;
         };
 
-        let Some(&known) = self.seen.get(config.as_slice()) else {
-            let priorities = node.priorities.clone();
-            let new = self.add(config, Some(id), priorities);
+        let Some(known) = self.configs.find(&config) else {
+            let new = self.add(&config, Some(id));
             stack.push(new);
             return;
         };
@@ -392,60 +374,46 @@ impl<G: Graph> Search<'_, G> {
 
     /// Queues one child of low-level node `low` of node `id` per move of the next agent in
     /// the order: to its own vertex or a neighbour. Nothing if every agent has a fixed move.
-    fn queue_children(&mut self, id: NodeId, low: usize) {
-        let graph = self.instance.graph();
-        let node = &mut self.nodes[id];
-        let depth = node.low[low].depth;
-        let Some(&agent) = node.order.get(depth) else {
+    fn queue_children(&mut self, id: NodeId, low: LowId) {
+        let Some(&agent) = self.orders.get(id).get(self.low.depth(low)) else {
             return;
         };
 
-        let here = node.config[agent];
-        let mut queue = |vertex| {
-            node.low.push(Low {
-                depth: depth + 1,
-                fixed: Some((agent, vertex)),
-                previous: low,
-            });
-        };
-        queue(here);
-        graph.neighbors(here, queue);
+        let here = self.configs.get(id)[agent];
+        let queue = &mut self.nodes[id].queue;
+        self.low.push_child(queue, low, here);
+        self.instance
+            .graph()
+            .neighbors(here, |next| self.low.push_child(queue, low, next));
     }
 
-    /// Adds the node of `config`, new, reached from `parent`, whose priorities were
-    /// `priorities` there, and returns its id.
-    fn add(
-        &mut self,
-        config: Vec<Vertex>,
-        parent: Option<NodeId>,
-        mut priorities: Priorities,
-    ) -> NodeId {
-        let id = self.nodes.len();
-        let order = priorities.update(&config, self.instance.agents());
-        let loss = parent.map_or(0, |parent| self.loss(&self.nodes[parent].config, &config));
-        let g = parent.map_or(0, |parent| self.nodes[parent].g + loss);
-        let h = self.lower_bound(&config);
-        let mut neighbors = Vec::new();
+    /// Adds the node of `config`, new, reached from `parent`, and returns its id.
+    fn add(&mut self, config: &[Vertex], parent: Option<NodeId>) -> NodeId {
+        let id = self.configs.add(config);
+        if let Some(parent) = parent {
+            self.priorities.resume(self.waiting.get(parent));
+        }
+
+        let order = self.priorities.update(config, self.instance.agents());
+        self.orders.push(&order);
+        self.waiting.push(self.priorities.waiting());
+
+        let loss = parent.map_or(0, |parent| self.loss(self.configs.get(parent), config));
+        let mut node = Node {
+            parent,
+            g: parent.map_or(0, |parent| self.nodes[parent].g + loss),
+            h: self.lower_bound(config),
+            neighbors: Vec::new(),
+            queue: self.low.root(),
+        };
         if let Some(parent) = parent.filter(|_| self.optimize) {
             self.nodes[parent].neighbors.push(Edge { to: id, loss });
             if self.two_way {
-                neighbors.push(Edge { to: parent, loss });
+                node.neighbors.push(Edge { to: parent, loss });
             }
         }
 
-        let config: Rc<[Vertex]> = config.into();
-        self.seen.insert(Rc::clone(&config), id);
-        self.nodes.push(Node {
-            config,
-            parent,
-            g,
-            h,
-            neighbors,
-            priorities,
-            order,
-            low: Vec::from([ROOT]),
-            next: 0,
-        });
+        self.nodes.push(node);
         self.stats.generated += 1;
 
         id
@@ -457,7 +425,7 @@ impl<G: Graph> Search<'_, G> {
         let mut configs = Vec::new();
         let mut current = Some(id);
         while let Some(id) = current {
-            configs.push(&self.nodes[id].config);
+            configs.push(self.configs.get(id));
             current = self.nodes[id].parent;
         }
 
