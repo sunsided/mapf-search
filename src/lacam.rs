@@ -36,16 +36,16 @@
 
 mod star;
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use heuristic_search::{Budget, Stats};
 
-use crate::graph::{Graph, Vertex};
+use crate::graph::{Graph, Successors, Vertex};
 use crate::instance::{AgentId, Instance};
-use crate::low_level::distance_tables;
 use crate::path::{Path, trim_trailing_waits};
+use crate::pibt::distances::Distances;
 use crate::pibt::generator::{Fixed, Generator};
 use crate::pibt::{Priorities, all_at_goals};
 use crate::solution::{MapfResult, Outcome, Solution};
@@ -140,8 +140,9 @@ fn search<G: Graph>(
     optimize: bool,
     mut budget: impl Budget<Stats>,
 ) -> MapfResult {
-    let distances = distance_tables(instance.graph(), instance.agents());
-    let Some(start_distance) = start_distances(instance, &distances) else {
+    let graph = Successors::new(instance.graph());
+    let distances = Distances::new(&graph, instance.agents());
+    let Some(start_distance) = distances.of_starts(instance.agents()) else {
         return MapfResult {
             outcome: Outcome::Unsolvable,
             stats: Stats::default(),
@@ -151,8 +152,10 @@ fn search<G: Graph>(
     let mut search = Search {
         instance,
         distances: &distances,
-        generator: Generator::new(instance.graph(), &distances),
+        generator: Generator::new(&graph, &distances, instance.agents().len()),
+        fixed: Vec::new(),
         optimize,
+        two_way: optimize && graph.is_symmetric(),
         nodes: Vec::new(),
         seen: BTreeMap::new(),
         goal: None,
@@ -168,28 +171,24 @@ fn search<G: Graph>(
     }
 }
 
-/// Each agent's distance from its start to its goal, indexed by agent; `None` if a goal
-/// is unreachable.
-fn start_distances<G: Graph>(
-    instance: &Instance<G>,
-    distances: &[Vec<Option<u32>>],
-) -> Option<Vec<u32>> {
-    instance
-        .agents()
-        .iter()
-        .zip(distances)
-        .map(|(agent, distances)| distances[agent.start])
-        .collect()
-}
-
 /// The index of a high-level node in [`Search::nodes`].
 type NodeId = usize;
+
+/// A link of `LaCAM*` from one high-level node to another: the step between their
+/// configurations.
+#[derive(Debug, Clone, Copy)]
+struct Edge {
+    /// The node the step leads to.
+    to: NodeId,
+    /// The loss of the step, kept so that rewiring does not compute it again.
+    loss: u64,
+}
 
 /// A high-level node: a configuration and its low-level queue.
 #[derive(Debug)]
 struct Node {
-    /// Each agent's vertex, indexed by agent.
-    config: Vec<Vertex>,
+    /// Each agent's vertex, indexed by agent. Shared with the key in [`Search::seen`].
+    config: Rc<[Vertex]>,
     /// The node on the cheapest known way from the start; `None` for the start. For
     /// `LaCAM`, the node this one was first generated from.
     parent: Option<NodeId>,
@@ -199,55 +198,47 @@ struct Node {
     /// distances to their goals.
     h: u64,
     /// The nodes of the successors generated from this one. Kept only by `LaCAM*`.
-    neighbors: Vec<NodeId>,
+    neighbors: Vec<Edge>,
     /// The priorities at this configuration.
     priorities: Priorities,
     /// Every agent by decreasing priority: the order in which the low level fixes moves.
     order: Vec<AgentId>,
-    /// The low-level nodes not expanded yet, oldest first.
-    queue: VecDeque<Moves>,
+    /// Every low-level node generated at this node, the root first, in the order they were
+    /// queued. Indices into it stay valid until the search ends.
+    low: Vec<Low>,
+    /// The first low-level node in [`Node::low`] not expanded yet: the queue is the rest of
+    /// the list, oldest first.
+    next: usize,
 }
 
-/// A low-level node: the fixed moves of the first [`Moves::depth`] agents of the order.
-#[derive(Debug, Clone, Default)]
-struct Moves {
+/// A low-level node: the fixed moves of the first [`Low::depth`] agents of the order.
+///
+/// Stored in [`Node::low`] and linked by index to the node with one move less, so that a
+/// child costs no allocation of its own and the tree is freed at once with its node.
+#[derive(Debug, Clone, Copy)]
+struct Low {
     /// How many agents have a fixed move.
     depth: usize,
-    /// The last fixed move, linked to the ones before it; `None` at depth 0.
-    last: Option<Rc<Link>>,
+    /// The last fixed move; `None` at depth 0.
+    fixed: Option<Fixed>,
+    /// The low-level node with the moves fixed before the last one, in [`Node::low`].
+    /// Not used at depth 0.
+    previous: usize,
 }
 
-/// One fixed move in a chain of them.
-#[derive(Debug)]
-struct Link {
-    /// The move.
-    fixed: Fixed,
-    /// The moves fixed before it.
-    previous: Option<Rc<Link>>,
-}
+/// The low-level root: no move fixed.
+const ROOT: Low = Low {
+    depth: 0,
+    fixed: None,
+    previous: 0,
+};
 
-impl Moves {
-    /// These moves and `fixed`.
-    fn with(&self, fixed: Fixed) -> Self {
-        Self {
-            depth: self.depth + 1,
-            last: Some(Rc::new(Link {
-                fixed,
-                previous: self.last.clone(),
-            })),
-        }
-    }
-
-    /// Every fixed move, the last one first.
-    fn to_vec(&self) -> Vec<Fixed> {
-        let mut moves = Vec::with_capacity(self.depth);
-        let mut link = self.last.as_deref();
-        while let Some(current) = link {
-            moves.push(current.fixed);
-            link = current.previous.as_deref();
-        }
-
-        moves
+/// Fills `out` with the moves fixed at low-level node `id` of `low`, the last one first.
+fn fixed_moves(low: &[Low], mut id: usize, out: &mut Vec<Fixed>) {
+    out.clear();
+    while let Some(fixed) = low[id].fixed {
+        out.push(fixed);
+        id = low[id].previous;
     }
 }
 
@@ -256,15 +247,21 @@ struct Search<'a, G> {
     /// The instance being solved.
     instance: &'a Instance<G>,
     /// Distances to each agent's goal, indexed by agent.
-    distances: &'a [Vec<Option<u32>>],
+    distances: &'a Distances,
     /// Generates successor configurations.
-    generator: Generator<'a, G>,
+    generator: Generator<'a>,
+    /// Scratch for the fixed moves of a low-level node.
+    fixed: Vec<Fixed>,
     /// `true` for `LaCAM*`, `false` for `LaCAM`.
     optimize: bool,
+    /// `true` for `LaCAM*` on a graph where every edge has its reverse. Then the reverse
+    /// of every step between configurations is a valid step at the same loss, and a new
+    /// node is linked back to its parent too, which gives the rewiring more ways.
+    two_way: bool,
     /// Every high-level node, indexed by [`NodeId`].
     nodes: Vec<Node>,
     /// The node of each configuration seen.
-    seen: BTreeMap<Vec<Vertex>, NodeId>,
+    seen: BTreeMap<Rc<[Vertex]>, NodeId>,
     /// The node of the goal configuration, once seen.
     goal: Option<NodeId>,
     /// Counters reported in [`MapfResult::stats`].
@@ -285,7 +282,7 @@ impl<G: Graph> Search<'_, G> {
                 continue;
             }
 
-            if self.nodes[id].queue.is_empty() || self.cannot_improve(id) {
+            if self.nodes[id].next == self.nodes[id].low.len() || self.cannot_improve(id) {
                 stack.pop();
                 continue;
             }
@@ -296,13 +293,11 @@ impl<G: Graph> Search<'_, G> {
                 });
             }
 
-            let moves = self.nodes[id]
-                .queue
-                .pop_front()
-                .expect("the queue is not empty: checked above");
+            let low = self.nodes[id].next;
+            self.nodes[id].next += 1;
             self.stats.expanded += 1;
-            self.queue_children(id, &moves);
-            self.visit_successor(id, &moves, &mut stack);
+            self.queue_children(id, low);
+            self.visit_successor(id, low, &mut stack);
         }
 
         self.goal.map_or(Outcome::Unsolvable, |goal| {
@@ -310,19 +305,18 @@ impl<G: Graph> Search<'_, G> {
         })
     }
 
-    /// Generates the successor of node `id` with `moves` fixed and pushes its node on
+    /// Generates the successor of node `id` with the moves of its low-level node `low`
+    /// fixed and pushes its node on
     /// `stack`: a new node, or a known one if it may still lead to a cheaper plan. For
     /// `LaCAM*`, a known node is first linked to `id` and the costs are rewired.
-    fn visit_successor(&mut self, id: NodeId, moves: &Moves, stack: &mut Vec<NodeId>) {
+    fn visit_successor(&mut self, id: NodeId, low: usize, stack: &mut Vec<NodeId>) {
         let node = &self.nodes[id];
-        let Some(config) = self
-            .generator
-            .step(&node.config, &node.order, &moves.to_vec())
-        else {
+        fixed_moves(&node.low, low, &mut self.fixed);
+        let Some(config) = self.generator.step(&node.config, &node.order, &self.fixed) else {
             return;
         };
 
-        let Some(&known) = self.seen.get(&config) else {
+        let Some(&known) = self.seen.get(config.as_slice()) else {
             let priorities = node.priorities.clone();
             let new = self.add(config, Some(id), priorities);
             stack.push(new);
@@ -338,23 +332,26 @@ impl<G: Graph> Search<'_, G> {
         }
     }
 
-    /// Queues one child of `moves` per move of the next agent in the order of node `id`:
-    /// to its own vertex or a neighbour. Nothing if every agent has a fixed move.
-    fn queue_children(&mut self, id: NodeId, moves: &Moves) {
-        let node = &self.nodes[id];
-        let Some(&agent) = node.order.get(moves.depth) else {
+    /// Queues one child of low-level node `low` of node `id` per move of the next agent in
+    /// the order: to its own vertex or a neighbour. Nothing if every agent has a fixed move.
+    fn queue_children(&mut self, id: NodeId, low: usize) {
+        let graph = self.instance.graph();
+        let node = &mut self.nodes[id];
+        let depth = node.low[low].depth;
+        let Some(&agent) = node.order.get(depth) else {
             return;
         };
 
         let here = node.config[agent];
-        let mut targets = Vec::from([here]);
-        self.instance
-            .graph()
-            .neighbors(here, |next| targets.push(next));
-        let children = targets
-            .into_iter()
-            .map(|vertex| moves.with((agent, vertex)));
-        self.nodes[id].queue.extend(children);
+        let mut queue = |vertex| {
+            node.low.push(Low {
+                depth: depth + 1,
+                fixed: Some((agent, vertex)),
+                previous: low,
+            });
+        };
+        queue(here);
+        graph.neighbors(here, queue);
     }
 
     /// Adds the node of `config`, new, reached from `parent`, whose priorities were
@@ -367,27 +364,29 @@ impl<G: Graph> Search<'_, G> {
     ) -> NodeId {
         let id = self.nodes.len();
         let order = priorities.update(&config, self.instance.agents());
-        let g = parent.map_or(0, |parent| {
-            let parent = &self.nodes[parent];
-            parent.g + self.loss(&parent.config, &config)
-        });
+        let loss = parent.map_or(0, |parent| self.loss(&self.nodes[parent].config, &config));
+        let g = parent.map_or(0, |parent| self.nodes[parent].g + loss);
         let h = self.lower_bound(&config);
-        if self.optimize {
-            if let Some(parent) = parent {
-                self.nodes[parent].neighbors.push(id);
+        let mut neighbors = Vec::new();
+        if let Some(parent) = parent.filter(|_| self.optimize) {
+            self.nodes[parent].neighbors.push(Edge { to: id, loss });
+            if self.two_way {
+                neighbors.push(Edge { to: parent, loss });
             }
         }
 
-        self.seen.insert(config.clone(), id);
+        let config: Rc<[Vertex]> = config.into();
+        self.seen.insert(Rc::clone(&config), id);
         self.nodes.push(Node {
             config,
             parent,
             g,
             h,
-            neighbors: Vec::new(),
+            neighbors,
             priorities,
             order,
-            queue: VecDeque::from([Moves::default()]),
+            low: Vec::from([ROOT]),
+            next: 0,
         });
         self.stats.generated += 1;
 

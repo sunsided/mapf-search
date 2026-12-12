@@ -122,8 +122,64 @@ pub(crate) fn distances_to<G: Graph + ?Sized>(graph: &G, target: Vertex) -> Vec<
     Predecessors::new(graph).distances_to(target)
 }
 
+/// The out-neighbours of every vertex, in compressed form: one list of all of them,
+/// grouped by vertex, and the start of each vertex's group. Each group keeps the order of
+/// [`Graph::neighbors`].
+///
+/// A [`Graph`] itself, for solvers that walk the edges often: listing the neighbours of a
+/// vertex costs one slice, without the work a graph such as [`Grid`] does per call.
+#[derive(Debug)]
+pub(crate) struct Successors {
+    /// The start of each vertex's out-neighbours in [`Successors::targets`], indexed by
+    /// vertex, and the total count at the end. Never empty, ascending.
+    offsets: Vec<usize>,
+    /// The out-neighbours of all vertices, those of vertex 0 first.
+    targets: Vec<Vertex>,
+}
+
+impl Successors {
+    /// The out-neighbours of every vertex of `graph`. Costs `O(V + E)` time and memory.
+    pub(crate) fn new<G: Graph + ?Sized>(graph: &G) -> Self {
+        let count = graph.vertex_count();
+        let mut offsets = Vec::with_capacity(count + 1);
+        let mut targets = Vec::new();
+        offsets.push(0);
+        for from in 0..count {
+            graph.neighbors(from, |to| targets.push(to));
+            offsets.push(targets.len());
+        }
+
+        Self { offsets, targets }
+    }
+
+    /// The out-neighbours of `vertex`, in the order of [`Graph::neighbors`].
+    pub(crate) fn of(&self, vertex: Vertex) -> &[Vertex] {
+        &self.targets[self.offsets[vertex]..self.offsets[vertex + 1]]
+    }
+
+    /// Returns `true` if every edge has its reverse. Costs `O(E * d)` for the largest
+    /// out-degree `d`.
+    pub(crate) fn is_symmetric(&self) -> bool {
+        (0..self.vertex_count())
+            .all(|from| self.of(from).iter().all(|&to| self.of(to).contains(&from)))
+    }
+}
+
+impl Graph for Successors {
+    fn vertex_count(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
+    fn neighbors(&self, vertex: Vertex, mut emit: impl FnMut(Vertex)) {
+        for &next in self.of(vertex) {
+            emit(next);
+        }
+    }
+}
+
 /// The in-neighbours of every vertex, in compressed form: one list of all of them, grouped
 /// by vertex, and the start of each vertex's group. Two allocations for the whole graph.
+#[derive(Debug)]
 pub(crate) struct Predecessors {
     /// The start of each vertex's in-neighbours in [`Predecessors::sources`], indexed by
     /// vertex, and the total count at the end. Never empty, ascending.
@@ -134,6 +190,9 @@ pub(crate) struct Predecessors {
 
 impl Predecessors {
     /// The in-neighbours of every vertex of `graph`. Costs `O(V + E)` time and memory.
+    ///
+    /// Lists every edge of `graph` twice. To reverse a [`Successors`] index, pass it as
+    /// `graph`: that is the cheapest graph to list.
     pub(crate) fn new<G: Graph + ?Sized>(graph: &G) -> Self {
         let count = graph.vertex_count();
         let mut offsets = vec![0; count + 1];
@@ -185,5 +244,23 @@ impl Predecessors {
         }
 
         distance
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The compact edge indices.
+
+    use super::*;
+
+    /// The symmetry test that lets `LaCAM*` link nodes both ways: true for a grid and an
+    /// undirected list, false once one edge lacks its reverse.
+    #[test]
+    fn symmetry_needs_every_reverse_edge() {
+        let edges = [(0, 1), (1, 2), (2, 0)];
+
+        assert!(Successors::new(&Grid::parse(&["..", ".@"])).is_symmetric());
+        assert!(Successors::new(&AdjacencyList::undirected(3, &edges)).is_symmetric());
+        assert!(!Successors::new(&AdjacencyList::directed(3, &edges)).is_symmetric());
     }
 }

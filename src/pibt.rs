@@ -25,18 +25,20 @@
 //!     budget -->|yes| limit[LimitReached]
 //! ```
 
+pub(crate) mod distances;
 pub(crate) mod generator;
 pub(crate) mod swap;
 
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use heuristic_search::{Budget, Stats};
 
-use crate::graph::{Graph, Vertex};
+use crate::graph::{Graph, Successors, Vertex};
 use crate::instance::{Agent, AgentId, Instance};
-use crate::low_level::distance_tables;
 use crate::path::{Path, trim_trailing_waits};
+use crate::pibt::distances::Distances;
 use crate::pibt::generator::Generator;
 use crate::solution::{MapfResult, Outcome, Solution};
 
@@ -74,14 +76,9 @@ use crate::solution::{MapfResult, Outcome, Solution};
 /// # Ok::<(), mapf_search::InstanceError>(())
 /// ```
 pub fn pibt<G: Graph>(instance: &Instance<G>, mut budget: impl Budget<Stats>) -> MapfResult {
-    let distances = distance_tables(instance.graph(), instance.agents());
-    let start_distance: Option<Vec<u32>> = instance
-        .agents()
-        .iter()
-        .zip(&distances)
-        .map(|(agent, distances)| distances[agent.start])
-        .collect();
-    let Some(start_distance) = start_distance else {
+    let graph = Successors::new(instance.graph());
+    let distances = Distances::new(&graph, instance.agents());
+    let Some(start_distance) = distances.of_starts(instance.agents()) else {
         return MapfResult {
             outcome: Outcome::Unsolvable,
             stats: Stats::default(),
@@ -90,7 +87,7 @@ pub fn pibt<G: Graph>(instance: &Instance<G>, mut budget: impl Budget<Stats>) ->
 
     let mut run = Run {
         instance,
-        generator: Generator::new(instance.graph(), &distances),
+        generator: Generator::new(&graph, &distances, instance.agents().len()),
         here: instance.agents().iter().map(|agent| agent.start).collect(),
         priorities: Priorities::new(start_distance),
         paths: instance
@@ -113,7 +110,7 @@ struct Run<'a, G> {
     /// The instance being solved.
     instance: &'a Instance<G>,
     /// Plans each step.
-    generator: Generator<'a, G>,
+    generator: Generator<'a>,
     /// Where each agent is at the current step, indexed by agent.
     here: Vec<Vertex>,
     /// The agents' priorities.
@@ -188,8 +185,9 @@ pub(crate) struct Priorities {
     /// How many steps each agent has spent away from its goal since it last stood there,
     /// indexed by agent.
     waiting: Vec<u64>,
-    /// Each agent's distance from its start to its goal, indexed by agent.
-    start_distance: Vec<u32>,
+    /// Each agent's distance from its start to its goal, indexed by agent. Shared, so
+    /// that `LaCAM`'s copy per node costs no allocation for it.
+    start_distance: Rc<[u32]>,
 }
 
 impl Priorities {
@@ -198,7 +196,7 @@ impl Priorities {
     pub(crate) fn new(start_distance: Vec<u32>) -> Self {
         Self {
             waiting: vec![0; start_distance.len()],
-            start_distance,
+            start_distance: start_distance.into(),
         }
     }
 

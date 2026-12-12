@@ -182,19 +182,28 @@ impl Graph for Grid {
             return;
         }
 
-        let (x, y) = self.cell(vertex);
-        let candidates = [
-            x.checked_sub(1).map(|left| (left, y)),
-            (x + 1 < self.width).then_some((x + 1, y)),
-            y.checked_sub(1).map(|up| (x, up)),
-            (y + 1 < self.height).then_some((x, y + 1)),
-        ];
-
-        for (nx, ny) in candidates.into_iter().flatten() {
-            let next = self.vertex(nx, ny);
-            if !self.is_blocked(next) {
+        // Index arithmetic, one remainder and no division: solvers call this in their inner
+        // loops.
+        let x = vertex % self.width;
+        let mut visit = |next: Vertex| {
+            if !self.blocked[next] {
                 emit(next);
             }
+        };
+        if x > 0 {
+            visit(vertex - 1);
+        }
+
+        if x + 1 < self.width {
+            visit(vertex + 1);
+        }
+
+        if vertex >= self.width {
+            visit(vertex - self.width);
+        }
+
+        if vertex + self.width < self.blocked.len() {
+            visit(vertex + self.width);
         }
     }
 }

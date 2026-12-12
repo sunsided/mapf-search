@@ -11,8 +11,6 @@
 //! ways on) comes before a dead end. Vertices with one neighbour that hold an agent at its
 //! goal count as walls.
 
-use alloc::vec::Vec;
-
 use crate::graph::{Graph, Vertex};
 use crate::instance::AgentId;
 
@@ -62,20 +60,30 @@ pub(crate) trait SwapRule {
             }
         }
 
-        let mut neighbors = Vec::new();
-        self.graph().neighbors(here, |next| neighbors.push(next));
         // The clear operation of push and swap: a neighbour behind `agent` wants through. It
         // is judged as if it stood at `here` and pushed `agent` on into `first`, not from its
-        // own vertex, as in PIBT+ and LaCAM.
-        neighbors.into_iter().find_map(|vertex| {
-            let other = self.occupant(vertex)?;
+        // own vertex, as in PIBT+ and LaCAM. The first such neighbour in the graph's order
+        // wins.
+        let mut partner = None;
+        self.graph().neighbors(here, |vertex| {
+            if partner.is_some() {
+                return;
+            }
+
+            let Some(other) = self.occupant(vertex) else {
+                return;
+            };
+
             let wants_through = vertex != first
                 && self.has_edge(vertex, here)
                 && self.swap_required(other, agent, here, first)
                 && self.room_to_back_off(first, here);
+            if wants_through {
+                partner = Some(other);
+            }
+        });
 
-            wants_through.then_some(other)
-        })
+        partner
     }
 
     /// Returns `true` if the graph has an edge `from -> to`.
