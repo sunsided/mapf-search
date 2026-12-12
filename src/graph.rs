@@ -117,31 +117,73 @@ impl Graph for AdjacencyList {
 /// unreachable.
 ///
 /// Breadth-first search backwards along reversed edges. Costs `O(V + E)` time and memory.
+/// For many targets on one graph, build [`Predecessors`] once instead.
 pub(crate) fn distances_to<G: Graph + ?Sized>(graph: &G, target: Vertex) -> Vec<Option<u32>> {
-    let reverse = reverse_adjacency(graph);
-    let mut distance = vec![None; graph.vertex_count()];
-    let mut queue = VecDeque::from([target]);
-    distance[target] = Some(0);
-
-    while let Some(vertex) = queue.pop_front() {
-        let next = distance[vertex].map(|d: u32| d + 1);
-        for &previous in &reverse[vertex] {
-            if distance[previous].is_none() {
-                distance[previous] = next;
-                queue.push_back(previous);
-            }
-        }
-    }
-
-    distance
+    Predecessors::new(graph).distances_to(target)
 }
 
-/// The in-neighbours of every vertex.
-pub(crate) fn reverse_adjacency<G: Graph + ?Sized>(graph: &G) -> Vec<Vec<Vertex>> {
-    let mut reverse = vec![Vec::new(); graph.vertex_count()];
-    for from in 0..graph.vertex_count() {
-        graph.neighbors(from, |to| reverse[to].push(from));
+/// The in-neighbours of every vertex, in compressed form: one list of all of them, grouped
+/// by vertex, and the start of each vertex's group. Two allocations for the whole graph.
+pub(crate) struct Predecessors {
+    /// The start of each vertex's in-neighbours in [`Predecessors::sources`], indexed by
+    /// vertex, and the total count at the end. Never empty, ascending.
+    offsets: Vec<usize>,
+    /// The in-neighbours of all vertices, those of vertex 0 first.
+    sources: Vec<Vertex>,
+}
+
+impl Predecessors {
+    /// The in-neighbours of every vertex of `graph`. Costs `O(V + E)` time and memory.
+    pub(crate) fn new<G: Graph + ?Sized>(graph: &G) -> Self {
+        let count = graph.vertex_count();
+        let mut offsets = vec![0; count + 1];
+        for from in 0..count {
+            graph.neighbors(from, |to| offsets[to + 1] += 1);
+        }
+
+        for vertex in 0..count {
+            offsets[vertex + 1] += offsets[vertex];
+        }
+
+        let mut next = offsets.clone();
+        let mut sources = vec![0; offsets[count]];
+        for from in 0..count {
+            graph.neighbors(from, |to| {
+                sources[next[to]] = from;
+                next[to] += 1;
+            });
+        }
+
+        Self { offsets, sources }
     }
 
-    reverse
+    /// The number of vertices.
+    pub(crate) fn vertex_count(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
+    /// The in-neighbours of `vertex`.
+    pub(crate) fn of(&self, vertex: Vertex) -> &[Vertex] {
+        &self.sources[self.offsets[vertex]..self.offsets[vertex + 1]]
+    }
+
+    /// Exact distances, in edges, from every vertex to `target`; `None` where `target` is
+    /// unreachable. Breadth-first search backwards; costs `O(V + E)` time.
+    pub(crate) fn distances_to(&self, target: Vertex) -> Vec<Option<u32>> {
+        let mut distance = vec![None; self.vertex_count()];
+        let mut queue = VecDeque::from([target]);
+        distance[target] = Some(0);
+
+        while let Some(vertex) = queue.pop_front() {
+            let next = distance[vertex].map(|d: u32| d + 1);
+            for &previous in self.of(vertex) {
+                if distance[previous].is_none() {
+                    distance[previous] = next;
+                    queue.push_back(previous);
+                }
+            }
+        }
+
+        distance
+    }
 }

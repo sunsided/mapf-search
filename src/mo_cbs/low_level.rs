@@ -34,7 +34,7 @@ use multiobjective_search::{Graph as MoGraph, Output, boa_star, heuristic_fn, na
 
 use super::LowLevel;
 use crate::constraint::ConstraintSet;
-use crate::graph::{Graph, Vertex, reverse_adjacency};
+use crate::graph::{Graph, Predecessors, Vertex};
 use crate::instance::Agent;
 use crate::path::{Path, Time};
 
@@ -63,7 +63,7 @@ impl<const N: usize> Heuristic<N> {
         costs: &impl Fn(Vertex, Vertex) -> [u32; N],
         goal: Vertex,
     ) -> Self {
-        let reverse = reverse_adjacency(graph);
+        let reverse = Predecessors::new(graph);
         let per_objective: Vec<Vec<Option<u32>>> = (0..N)
             .map(|objective| dijkstra_to(&reverse, |u, v| costs(u, v)[objective], goal))
             .collect();
@@ -88,13 +88,13 @@ impl<const N: usize> Heuristic<N> {
 }
 
 /// The cheapest `cost`-weighted distance from every vertex to `target`, by Dijkstra over
-/// the in-neighbour lists `reverse`; `None` where `target` is unreachable.
+/// the in-neighbours `reverse`; `None` where `target` is unreachable.
 fn dijkstra_to(
-    reverse: &[Vec<Vertex>],
+    reverse: &Predecessors,
     cost: impl Fn(Vertex, Vertex) -> u32,
     target: Vertex,
 ) -> Vec<Option<u32>> {
-    let mut distance = vec![None; reverse.len()];
+    let mut distance = vec![None; reverse.vertex_count()];
     let mut queue = BinaryHeap::from([Reverse((0_u32, target))]);
 
     while let Some(Reverse((d, vertex))) = queue.pop() {
@@ -103,7 +103,7 @@ fn dijkstra_to(
         }
 
         distance[vertex] = Some(d);
-        for &previous in &reverse[vertex] {
+        for &previous in reverse.of(vertex) {
             if distance[previous].is_none() {
                 queue.push(Reverse((d + cost(previous, vertex), previous)));
             }
