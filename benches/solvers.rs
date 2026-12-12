@@ -7,8 +7,8 @@ use criterion::Criterion;
 use mapf_search::{
     AdppConfig, Agent, CbsConfig, Grid, Instance, Limits, Lns2Config, MStarConfig, MapfResult,
     Objective, TaskAgent, TaskInstance, UaInstance, Weight, WhcaConfig, adpp, ca_star, cbs_id,
-    cbs_ta, cbs_with, ecbs, epea, focbs, icts, lns2, mstar_with, pbs, pibt, pibt_turns, rendezvous,
-    whca_star,
+    cbs_ta, cbs_with, ecbs, epea, focbs, icts, lns2, mstar_with, pbs, pbs_lazy, pibt, pibt_turns,
+    rendezvous, whca_star,
 };
 
 /// The benchmark instance: eight agents crossing an 8x8 map with a few walls.
@@ -144,7 +144,7 @@ fn main() {
     let idle = with_idle_agents(&instance);
     let budget = || Limits::expansions(100_000);
     let soc = Objective::SumOfCosts;
-    let solvers: [(&str, &dyn Fn() -> MapfResult); 14] = [
+    let solvers: [(&str, &dyn Fn() -> MapfResult); 15] = [
         ("cbs plain", &|| {
             cbs_with(&instance, CbsConfig::plain(soc), budget())
         }),
@@ -156,6 +156,7 @@ fn main() {
             ecbs(&instance, soc, Weight::new(3, 2), budget())
         }),
         ("pbs", &|| pbs(&instance, soc, budget())),
+        ("pbs lazy", &|| pbs_lazy(&instance, budget())),
         ("lns2", &|| lns2(&instance, Lns2Config::default(), budget())),
         ("lns2 crowded", &|| {
             lns2(&crowded, Lns2Config::default(), budget())

@@ -19,7 +19,7 @@ use mapf_search::OrientedGraph as _;
 use mapf_search::{
     AdppConfig, Agent, CbsConfig, Grid, Heading, Instance, Limits, Lns2Config, MapfResult,
     Objective, TaskAgent, TaskInstance, UaInstance, Weight, WhcaConfig, adpp, ca_star, cbs, cbs_id,
-    cbs_ta, ecbs, epea, first_conflict, focbs, icts, lns2, mstar, pbs, pibt, pibt_turns,
+    cbs_ta, ecbs, epea, first_conflict, focbs, icts, lns2, mstar, pbs, pbs_lazy, pibt, pibt_turns,
     position_at, rendezvous, whca_star,
 };
 
@@ -253,6 +253,7 @@ fuzz_target!(|data: &[u8]| {
         "ecbs",
     );
     assert_valid(&instance, &pbs(&instance, objective, budget()), "pbs");
+    assert_valid(&instance, &pbs_lazy(&instance, budget()), "pbs_lazy");
     let config = Lns2Config {
         seed: u64::from(data[0]),
         ..Lns2Config::default()

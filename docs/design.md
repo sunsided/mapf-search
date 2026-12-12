@@ -68,7 +68,8 @@ The other solvers:
   at most `w` times its agent's bound, so a node's makespan is at most `w` times the
   largest bound, and the bound guarantee carries over.
 - **PBS** explores the child with the lower objective value first (ties: the other
-  objective). Its low level is unchanged.
+  objective). Its low level is unchanged. `pbs_lazy` ignores the objective: it orders
+  children by the number of agents to replan.
 - **ICTS** searches the chain of vectors `(m, ..., m)` from the largest individual optimum
   on. An MDD of depth `m` contains the paths that arrive earlier and wait, so the first
   solvable `m` is the optimal makespan.
@@ -462,6 +463,22 @@ it. In a transitive closure an agent above another has strictly fewer agents abo
 sorting by `|higher|` is a topological order. A failed replan drops the child. The cheaper
 child is explored first. PBS is neither optimal nor complete; `Unsolvable` only means an
 agent cannot reach its goal even alone.
+
+`pbs_lazy(instance, budget)` generates children lazily, as Lazy-CPBS (Signorile et al.
+2026) does in continuous time. The stack holds a child as its parent (an `Rc` shared with
+the sibling), the new priority pair and the agents it may replan: the new lower agent and
+every agent below it, computed on the parent. A child is replanned only when it is popped;
+a failed replan skips it, and the sibling stays on the stack. Without costs, the child with
+fewer agents to replan is explored first (the paper's rule); ties keep the order of the
+eager variant's ties. The objective has nothing left to decide, so `pbs_lazy` takes none.
+
+Lazy generation is a trade, not a strict gain. On 60 random 32x32 grids with 20 %
+obstacles and 60 agents (2 000 expansions each), both variants solved 45; the lazy one took
+3.8 s instead of 7.0 s, but its plans cost 10 % more in sum (70 393 against 63 949) and it
+needed 19 % more expansions. On 300 random 12x12 grids with 18 agents, the lazy one was
+slower (4.3 s against 2.9 s) at the same solve rate, because the worse child order costs
+more expansions than the skipped siblings save. So `pbs` keeps eager generation, and
+`pbs_lazy` is the option for instances where replanning dominates.
 
 ## CA* and WHCA* (Silver 2005)
 
@@ -1246,7 +1263,9 @@ lower bound on 4-connected grids. Moves stay 4-connected, as in the MAPF benchma
 
 ## Roadmap
 
-Nothing is planned at the moment.
+- **PBS in continuous time.** Lazy-CPBS (Signorile et al. 2026) runs lazy PBS over SIPP in
+  continuous time for AGV fleets. `pbs_lazy` takes over the lazy child generation only;
+  continuous time and a SIPP low level are a separate, larger step.
 
 ## Cross-crate needs
 
@@ -1364,6 +1383,8 @@ level cannot yet (see ECBS).
   optimal multi-agent pathfinding. Artificial Intelligence 195, 2013. (ICTS)
 - H. Ma, D. Harabor, P. Stuckey, J. Li, S. Koenig. Searching with consistent
   prioritization for multi-agent path finding. AAAI 2019. (PBS)
+- Signorile et al. Bridging continuous-time MAPF and industrial AGV fleet coordination
+  with lazy priority-based search. arXiv:2611.30874, 2026. (Lazy-CPBS)
 - G. Wagner, H. Choset. Subdimensional expansion for multirobot path planning.
   Artificial Intelligence 219, 2015. (M*)
 - K. Okumura, M. Machida, X. Défago, Y. Tamura. Priority inheritance with backtracking

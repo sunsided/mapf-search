@@ -38,7 +38,8 @@
 //!   time; very fast, neither optimal nor complete.
 //! - [`pibt_turns()`]: PIBT*_T, PIBT for agents that face a heading, move only forward and
 //!   need time to turn, on any [`OrientedGraph`] such as a [`Grid`] ([`TurnResult`]).
-//! - [`pbs()`]: priority-based search, fast but neither optimal nor complete.
+//! - [`pbs()`]: priority-based search, fast but neither optimal nor complete; [`pbs_lazy`]
+//!   replans a child only when the search explores it.
 //! - [`ca_star()`]: cooperative A* over a space-time reservation table: agents plan one
 //!   after another, each avoiding the paths before it; a fast baseline, neither optimal
 //!   nor complete.
@@ -57,7 +58,7 @@
 //!   Pareto-optimal plan when moves and waits cost vectors, shared or per agent, with an
 //!   opt-in feasibility check, conflict prioritization, bypass and disjoint splitting.
 //!
-//! Every solver but [`lns2()`], [`pibt()`], [`pibt_turns()`], [`ca_star()`],
+//! Every solver but [`pbs_lazy`], [`lns2()`], [`pibt()`], [`pibt_turns()`], [`ca_star()`],
 //! [`whca_star()`], [`adpp()`] and [`rendezvous()`], which only seek a feasible plan, and [`focbs()`], which minimizes the sum of costs, takes an [`Objective`]: sum of
 //! costs or makespan.
 //! - [`space_time_astar`]: the single-agent low level under [`Constraint`]s, built on the
@@ -167,7 +168,7 @@ pub use movingai::{
 };
 pub use mstar::{MStarConfig, mstar, mstar_with};
 pub use path::{Objective, Path, Time, makespan, path_cost, position_at, sum_of_costs};
-pub use pbs::pbs;
+pub use pbs::{pbs, pbs_lazy};
 pub use pibt::pibt;
 pub use pibt_turns::{TurnResult, pibt_turns};
 pub use rendezvous::rendezvous;

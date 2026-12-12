@@ -160,6 +160,7 @@ proptest! {
             Solver::Ecbs(objective, Weight::new(3, 2)),
             Solver::Ecbs(objective, Weight::ONE),
             Solver::Pbs(objective),
+            Solver::PbsLazy(objective),
             Solver::Lns2(objective),
             Solver::Pibt(objective),
             Solver::CaStar(objective),
