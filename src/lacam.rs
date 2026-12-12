@@ -329,8 +329,7 @@ impl<G: Graph> Search<'_, G> {
         };
 
         if self.optimize {
-            self.nodes[id].neighbors.push(known);
-            self.rewire(id, stack);
+            self.link(id, known, stack);
         }
 
         if self.may_improve(known) {

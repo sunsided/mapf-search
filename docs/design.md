@@ -755,8 +755,11 @@ On 400 random 10x10 grids with 15% obstacles, both at 20 000 expansions: with 4 
 LaCAM* proved 343 plans optimal and returned 38 as `Feasible`; it found a cheaper plan
 than LaCAM in 122 of 381 and lowered the total sum of costs from 11 389 to 10 842. With 8
 agents it proved 60 and improved 100 of 367 (24 009 to 23 612), with 15 agents it proved
-none and improved 72 of 352 (50 861 to 50 322). On a crowded 5x5 grid with twelve agents it
-did not improve LaCAM's first plan within 100 000 expansions.
+none and improved 72 of 352 (50 861 to 50 322). The 400 runs took 0.5 s, 5.4 s and 13 s.
+A known successor is linked once, and the rewiring runs only when the link is a cheaper
+way to it; rewiring on every revisit gave the same plans ten times slower. On a crowded
+5x5 grid with twelve agents LaCAM* did not improve LaCAM's first plan within 100 000
+expansions.
 
 ## PIBT*_T (Tao, Yu and Hu 2026)
 

@@ -48,10 +48,25 @@ impl<G: Graph> Search<'_, G> {
         self.goal.is_some() && !self.may_improve(id)
     }
 
+    /// Links node `from` to `to`, a known node generated from it, and rewires the costs if
+    /// the link is a cheaper way to `to`. Every other link already holds its cost, since
+    /// adding a node and rewiring both relax the links they touch, so otherwise there is
+    /// nothing to lower.
+    pub(super) fn link(&mut self, from: NodeId, to: NodeId, stack: &mut Vec<NodeId>) {
+        if !self.nodes[from].neighbors.contains(&to) {
+            self.nodes[from].neighbors.push(to);
+        }
+
+        let cost = self.nodes[from].g + self.loss(&self.nodes[from].config, &self.nodes[to].config);
+        if cost < self.nodes[to].g {
+            self.rewire(from, stack);
+        }
+    }
+
     /// Lowers the costs reachable from node `from` over the known successor links, with
     /// Dijkstra from `from`: each node whose cost drops gets the new parent. A node whose
     /// cost drops is pushed on `stack` again if a plan is known and the node may improve it.
-    pub(super) fn rewire(&mut self, from: NodeId, stack: &mut Vec<NodeId>) {
+    fn rewire(&mut self, from: NodeId, stack: &mut Vec<NodeId>) {
         let mut heap = BinaryHeap::from([Reverse((self.nodes[from].g, from))]);
         while let Some(Reverse((g, id))) = heap.pop() {
             if g > self.nodes[id].g {
