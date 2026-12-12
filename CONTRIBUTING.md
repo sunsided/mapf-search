@@ -100,6 +100,10 @@ environment. The same tag triggers `publish-npm.yml`, which publishes the JavaSc
 with the same version to npmjs.com (trusted publishing, environment `npm`) and to GitHub
 Packages. A change under `wasm/` alone does not start a release; it ships with the next one.
 
+After you merge a release PR, wait for the tag before you merge a PR that changes
+`.github/workflows`. Otherwise GitHub can refuse the tag, since the release app may not touch
+workflows, and nothing gets published.
+
 ## License
 
 By contributing, you agree that your contributions are licensed under MIT OR Apache-2.0, the same
