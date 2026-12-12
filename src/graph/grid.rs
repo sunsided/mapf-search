@@ -185,17 +185,25 @@ impl Graph for Grid {
         // Index arithmetic, one remainder and no division: solvers call this in their inner
         // loops.
         let x = vertex % self.width;
-        let candidates = [
-            (x > 0).then(|| vertex - 1),
-            (x + 1 < self.width).then(|| vertex + 1),
-            vertex.checked_sub(self.width),
-            Some(vertex + self.width).filter(|&down| down < self.blocked.len()),
-        ];
-
-        for next in candidates.into_iter().flatten() {
-            if !self.is_blocked(next) {
+        let mut visit = |next: Vertex| {
+            if !self.blocked[next] {
                 emit(next);
             }
+        };
+        if x > 0 {
+            visit(vertex - 1);
+        }
+
+        if x + 1 < self.width {
+            visit(vertex + 1);
+        }
+
+        if vertex >= self.width {
+            visit(vertex - self.width);
+        }
+
+        if vertex + self.width < self.blocked.len() {
+            visit(vertex + self.width);
         }
     }
 }
