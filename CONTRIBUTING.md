@@ -96,7 +96,9 @@ Releases are handled by [release-plz](https://release-plz.dev/). Every merge to
 `main` updates a release PR. Merging that PR tags the release and creates the
 GitHub Releases. The `vX.Y.Z` tag then triggers `publish-crates-io.yml`, which
 publishes the crate to crates.io via trusted publishing from the protected `crates-io`
-environment.
+environment. The same tag triggers `publish-npm.yml`, which publishes the JavaScript bindings
+with the same version to npmjs.com (trusted publishing, environment `npm`) and to GitHub
+Packages. A change under `wasm/` alone does not start a release; it ships with the next one.
 
 ## License
 

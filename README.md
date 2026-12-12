@@ -149,7 +149,8 @@ over `multiobjective-search`; the feature `parallel` adds `cbs_id_par` and needs
 
 The directory [`wasm`](https://github.com/sunsided/mapf-search/tree/main/wasm#readme) has
 bindings for browsers and Node: every solver, compiled to WebAssembly, with TypeScript
-declarations.
+declarations. They are on npm as
+[`@sunsided/mapf-search`](https://www.npmjs.com/package/@sunsided/mapf-search).
 
 ## MSRV
 
