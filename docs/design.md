@@ -761,6 +761,52 @@ way to it; rewiring on every revisit gave the same plans ten times slower. On a 
 5x5 grid with twelve agents LaCAM* did not improve LaCAM's first plan within 100 000
 expansions.
 
+### Cross-check against mapf-rs
+
+`lacam` and `lacam_star` against `lacam::solve_with` of mapf-rs 0.2.1 (a port of
+Okumura's lacam0; seed 0, lazy distance tables, one thread), on six 32x32 maps of the
+Moving AI MAPF benchmark with the first 10, 50 and 100 agents of random scenarios 1 to 5,
+at a wall-clock budget of 1 s per run (release profile, shared machine). The harness lives
+outside the repository: it would add mapf-rs and the maps as test inputs. Both crates
+report the sum of costs the same way; mapf-rs also reports the sum of loss, and ours is
+computed the same way from the paths. Costs below are the totals over the five scenarios,
+as sum of loss. Every plan of mapf-rs passed its own
+validator.
+
+| map | agents | solved (ours / mapf-rs) | LaCAM first plan, ms (ours / mapf-rs) | LaCAM loss (ours / mapf-rs) | LaCAM* loss at 1 s (ours / mapf-rs) |
+| --- | --- | --- | --- | --- | --- |
+| empty-32-32 | 10 | 5+5 / 5+5 | 0.6 / 0.2 | 1097 / 1067 | 1069 / 1065 |
+| empty-32-32 | 50 | 5+5 / 5+5 | 2.9 / 0.6 | 5674 / 5667 | 5647 / 5659 |
+| empty-32-32 | 100 | 5+5 / 5+5 | 6.2 / 1.2 | 12148 / 11748 | 12105 / 11746 |
+| random-32-32-10 | 10 | 5+5 / 5+5 | 0.6 / 1.5 | 1096 / 1114 | 1093 / 1094 |
+| random-32-32-10 | 50 | 5+5 / 5+5 | 5.0 / 0.8 | 6058 / 6003 | 6056 / 5979 |
+| random-32-32-10 | 100 | 5+5 / 5+5 | 10.8 / 1.5 | 13147 / 13059 | 13145 / 13049 |
+| random-32-32-20 | 10 | 5+5 / 5+5 | 0.6 / 0.2 | 1075 / 1087 | 1074 / 1074 |
+| random-32-32-20 | 50 | 5+5 / 5+5 | 3.0 / 0.8 | 6152 / 6097 | 6144 / 6091 |
+| random-32-32-20 | 100 | 5+5 / 5+5 | 11.2 / 1.5 | 13962 / 13512 | 13941 / 13496 |
+| room-32-32-4 | 10 | 5+5 / 5+5 | 0.6 / 0.2 | 1494 / 1500 | 1494 / 1499 |
+| room-32-32-4 | 50 | 5+5 / 5+5 | 2.6 / 0.7 | 8162 / 7899 | 8158 / 7893 |
+| room-32-32-4 | 100 | 5+5 / 5+5 | 108.3 / 1.6 | 19329 / 18276 | 19282 / 18270 |
+| maze-32-32-2 | 10 | 5+5 / 5+5 | 0.6 / 0.3 | 2529 / 2522 | 2515 / 2520 |
+| maze-32-32-2 | 50 | 5+5 / 5+5 | 3.1 / 1.2 | 17554 / 16198 | 17536 / 16188 |
+| maze-32-32-2 | 100 | 5+5 / 5+5 | 7.4 / 2.5 | 40797 / 36525 | 40743 / 36525 |
+| warehouse-10-20-10-2-1 | 10 | 5+5 / 5+5 | 3.1 / 0.9 | 3218 / 3210 | 3216 / 3208 |
+| warehouse-10-20-10-2-1 | 50 | 5+5 / 5+5 | 16.0 / 3.0 | 23246 / 22796 | 23242 / 22794 |
+| warehouse-10-20-10-2-1 | 100 | 5+5 / 5+5 | 32.5 / 5.7 | 50206 / 48877 | 50202 / 48873 |
+
+- **Completeness.** Both solve every instance, with LaCAM and with LaCAM*.
+- **Speed.** mapf-rs finds the first plan 2 to 8 times faster, and 70 times on
+  room-32-32-4 with 100 agents (#43); only on random-32-32-10 with 10 agents is `lacam`
+  faster.
+- **Quality.** On the empty, random and warehouse maps the first plans are within 4% of
+  each other, and with 10 agents ours is often the cheaper one. On the room and maze maps
+  mapf-rs is 3% (room-32-32-4, 50 agents) to 12% (maze-32-32-2, 100 agents) cheaper. Both improve little in 1 s at 50
+  and 100 agents; mapf-rs links each successor both ways, which gives its rewiring more
+  edges (#44).
+- **Optimality.** With 2, 3, 5 and 10 agents (120 runs), `lacam_star` proved its plan
+  optimal 98 times, often within milliseconds; mapf-rs found no plan with a lower sum of
+  loss on any of them.
+
 ## PIBT*_T (Tao, Yu and Hu 2026)
 
 `pibt_turns(instance, headings, seed, budget)` plans agents that face a heading, move only
