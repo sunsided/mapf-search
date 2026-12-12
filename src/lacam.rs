@@ -69,16 +69,17 @@ use crate::solution::{MapfResult, Outcome, Solution};
 /// ```
 /// use mapf_search::{Agent, Grid, Instance, Limits, first_conflict, lacam};
 ///
-/// // Two neighbours in a corridor with a side pocket swap places, which PIBT cannot solve.
-/// let grid = Grid::parse(&["...", "@.@"]);
+/// // On a ring of eight cells, agent 0 sits on its goal where agent 1 must pass, which
+/// // PIBT cannot solve.
+/// let grid = Grid::parse(&["...", ".@.", "..."]);
 /// let agents = vec![
-///     Agent { start: grid.vertex(0, 0), goal: grid.vertex(1, 0) },
-///     Agent { start: grid.vertex(1, 0), goal: grid.vertex(0, 0) },
+///     Agent { start: grid.vertex(0, 0), goal: grid.vertex(0, 0) },
+///     Agent { start: grid.vertex(1, 0), goal: grid.vertex(0, 1) },
 /// ];
 /// let instance = Instance::new(grid, agents)?;
 ///
 /// let result = lacam(&instance, Limits::expansions(1_000));
-/// let solution = result.solution().expect("one agent waits in the pocket");
+/// let solution = result.solution().expect("agent 0 steps aside and comes back");
 /// assert_eq!(first_conflict(&solution.paths), None);
 /// # Ok::<(), mapf_search::InstanceError>(())
 /// ```
@@ -440,12 +441,12 @@ mod tests {
         }
     }
 
-    /// PIBT livelocks when two neighbours in a corridor with a side pocket swap places;
-    /// `LaCAM` finds the plan.
+    /// PIBT livelocks on a ring where an agent at its goal blocks the other agent's
+    /// shortest way (`pibt::tests::can_livelock`); `LaCAM` finds the plan.
     #[test]
     fn solves_where_pibt_livelocks() {
-        let grid = Grid::parse(&["...", "@.@"]);
-        let agents = vec![Agent { start: 0, goal: 1 }, Agent { start: 1, goal: 0 }];
+        let grid = Grid::parse(&["...", ".@.", "..."]);
+        let agents = vec![Agent { start: 0, goal: 0 }, Agent { start: 1, goal: 3 }];
         let instance = Instance::new(grid, agents).expect("valid");
 
         let result = lacam(&instance, Limits::expansions(1_000));
@@ -513,21 +514,20 @@ mod tests {
         assert_eq!(result.stats.expanded, 1);
     }
 
-    /// In a corridor with a pocket two agents swap ends. `LaCAM`'s first plan has one agent
-    /// wait in the pocket for the other's whole walk; `LaCAM*` proves a cheaper plan
-    /// optimal.
+    /// In a corridor with a pocket two agents pass each other. `LaCAM`'s first plan costs
+    /// 8; `LaCAM*` proves a plan of 6 optimal.
     #[test]
     fn lacam_star_improves_the_first_plan() {
         let grid = Grid::parse(&["....", "@.@@"]);
-        let agents = vec![Agent { start: 0, goal: 3 }, Agent { start: 3, goal: 0 }];
+        let agents = vec![Agent { start: 0, goal: 1 }, Agent { start: 2, goal: 0 }];
         let instance = Instance::new(grid, agents).expect("valid");
 
         let first = lacam(&instance, Limits::expansions(100_000));
         let best = lacam_star(&instance, Limits::expansions(100_000));
 
         assert_solved(&instance, &best);
-        assert_eq!(first.solution().map(|s| s.sum_of_costs), Some(10));
-        assert_eq!(best.solution().map(|s| s.sum_of_costs), Some(8));
+        assert_eq!(first.solution().map(|s| s.sum_of_costs), Some(8));
+        assert_eq!(best.solution().map(|s| s.sum_of_costs), Some(6));
     }
 
     /// A budget that stops `LaCAM*` after its first plan gives that plan as `Feasible`; a

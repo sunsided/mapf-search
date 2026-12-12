@@ -277,17 +277,18 @@ mod tests {
         assert!(result.solution().is_some_and(|s| s.paths[0].len() > 1));
     }
 
-    /// Off a cycle PIBT can push in circles: two neighbours in a corridor with a side pocket
-    /// swap places. The swap rule sends one agent into the pocket and pulls the other one
-    /// to its goal, but from the pocket the first agent pushes it back to the end of the
-    /// corridor, and the cycle starts again. This is the incompleteness the docs describe.
+    /// PIBT brings every agent to its goal at some step, but not all at once: on a ring of
+    /// eight cells, agent 0 sits on its goal where agent 1's shortest way passes. Agent 1
+    /// pushes it off and reaches its own goal; then agent 0, now higher in priority, pushes
+    /// agent 1 off again on its way back, and the cycle repeats. This is the
+    /// incompleteness the docs describe.
     #[test]
-    fn can_livelock_off_a_cycle() {
-        let grid = Grid::parse(&["...", "@.@"]);
-        let agents = vec![Agent { start: 0, goal: 1 }, Agent { start: 1, goal: 0 }];
+    fn can_livelock() {
+        let grid = Grid::parse(&["...", ".@.", "..."]);
+        let agents = vec![Agent { start: 0, goal: 0 }, Agent { start: 1, goal: 3 }];
         let instance = Instance::new(grid, agents).expect("valid");
 
-        let result = pibt(&instance, Limits::expansions(100));
+        let result = pibt(&instance, Limits::expansions(1_000));
 
         assert_eq!(result.outcome, Outcome::LimitReached);
     }
