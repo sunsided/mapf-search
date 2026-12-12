@@ -15,45 +15,37 @@ on:
 permissions: {}
 
 jobs:
-  pack:
-    name: build and test the package
+  version:
+    name: check the version
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: wasm
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master  zizmor: ignore[ref-version-mismatch] -- branch pin, Dependabot cannot bump it
-        with:
-          toolchain: stable
-          targets: wasm32-unknown-unknown
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: wasm-pack@0.15.1,task
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          package-manager-cache: false
       - name: Check that the tag is the version of the crate
+        id: version
         run: |
           version="${GITHUB_REF_NAME#v}"
-          actual="$(cargo metadata --manifest-path ../Cargo.toml --no-deps --format-version 1 \
+          actual="$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "mapf-search") | .version')"
           if [ "$actual" != "$version" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match mapf-search $actual"
             exit 1
           fi
-      - run: task test
-      - run: task pack VERSION="${GITHUB_REF_NAME#v}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: npm-package
-          path: wasm/target/npm/*.tgz
-          if-no-files-found: error
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  pack:
+    name: npm package
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/npm-package.yml # zizmor: ignore[self-repository] -- actionlint 1.7 rejects `$/`
+    with:
+      version: ${{ needs.version.outputs.version }}
 
   npmjs:
     name: publish to npmjs.com
