@@ -23,6 +23,8 @@
 //!     budget -->|yes| limit[LimitReached]
 //! ```
 
+pub(crate) mod generator;
+
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -32,6 +34,7 @@ use crate::graph::{Graph, Vertex};
 use crate::instance::{Agent, AgentId, Instance};
 use crate::low_level::distance_tables;
 use crate::path::{Path, trim_trailing_waits};
+use crate::pibt::generator::Generator;
 use crate::solution::{MapfResult, Outcome, Solution};
 
 /// Finds a conflict-free plan with PIBT: one time step for every agent at a time, by
@@ -82,14 +85,10 @@ pub fn pibt<G: Graph>(instance: &Instance<G>, mut budget: impl Budget<Stats>) ->
         };
     };
 
-    let agents = instance.agents().len();
     let mut run = Run {
         instance,
-        distances,
+        generator: Generator::new(instance.graph(), &distances),
         here: instance.agents().iter().map(|agent| agent.start).collect(),
-        next: vec![None; agents],
-        reserved: vec![None; instance.graph().vertex_count()],
-        occupant: vec![None; instance.graph().vertex_count()],
         priorities: Priorities::new(start_distance),
         paths: instance
             .agents()
@@ -110,16 +109,10 @@ pub fn pibt<G: Graph>(instance: &Instance<G>, mut budget: impl Budget<Stats>) ->
 struct Run<'a, G> {
     /// The instance being solved.
     instance: &'a Instance<G>,
-    /// Distances to each agent's goal, indexed by agent; every start reaches its goal.
-    distances: Vec<Vec<Option<u32>>>,
+    /// Plans each step.
+    generator: Generator<'a, G>,
     /// Where each agent is at the current step, indexed by agent.
     here: Vec<Vertex>,
-    /// Where each agent is at the next step, once decided, indexed by agent.
-    next: Vec<Option<Vertex>>,
-    /// The agent that has claimed each vertex for the next step, indexed by vertex.
-    reserved: Vec<Option<AgentId>>,
-    /// The agent at each vertex at the current step, indexed by vertex.
-    occupant: Vec<Option<AgentId>>,
     /// The agents' priorities.
     priorities: Priorities,
     /// Each agent's positions so far, indexed by agent.
@@ -149,87 +142,16 @@ impl<G: Graph> Run<'_, G> {
     fn step(&mut self) {
         self.stats.expanded += 1;
 
-        for (agent, &here) in self.here.iter().enumerate() {
-            self.occupant[here] = Some(agent);
+        let order = self.priorities.update(&self.here, self.instance.agents());
+        self.here = self
+            .generator
+            .step(&self.here, &order, &[])
+            .expect("PIBT without fixed moves always finds a configuration");
+        self.stats.generated = self.generator.decisions;
+
+        for (path, &next) in self.paths.iter_mut().zip(&self.here) {
+            path.push(next);
         }
-
-        for agent in self.priorities.update(&self.here, self.instance.agents()) {
-            if self.next[agent].is_none() {
-                self.plan(agent, None);
-            }
-        }
-
-        self.advance();
-    }
-
-    /// Moves every agent to its planned vertex and clears the step's bookkeeping.
-    fn advance(&mut self) {
-        for agent in 0..self.here.len() {
-            let next = self.next[agent].take().expect("every agent was planned");
-            self.occupant[self.here[agent]] = None;
-            self.reserved[next] = None;
-            self.here[agent] = next;
-            self.paths[agent].push(next);
-        }
-    }
-
-    /// The recursive procedure of PIBT: plans `agent`, which inherited its priority from
-    /// `pusher` if any, and returns `true` if it found a vertex other than staying stuck.
-    fn plan(&mut self, agent: AgentId, pusher: Option<AgentId>) -> bool {
-        self.stats.generated += 1;
-
-        for vertex in self.candidates(agent) {
-            if self.reserved[vertex].is_some() {
-                continue;
-            }
-
-            if pusher.is_some_and(|pusher| self.here[pusher] == vertex) {
-                continue;
-            }
-
-            self.reserve(agent, vertex);
-            let blocker =
-                self.occupant[vertex].filter(|&other| other != agent && self.next[other].is_none());
-            if let Some(blocker) = blocker {
-                if !self.plan(blocker, Some(agent)) {
-                    continue;
-                }
-            }
-
-            return true;
-        }
-
-        self.reserve(agent, self.here[agent]);
-
-        false
-    }
-
-    /// Claims `vertex` for `agent` at the next step, releasing what it claimed before.
-    fn reserve(&mut self, agent: AgentId, vertex: Vertex) {
-        if let Some(old) = self.next[agent].replace(vertex) {
-            if self.reserved[old] == Some(agent) {
-                self.reserved[old] = None;
-            }
-        }
-
-        self.reserved[vertex] = Some(agent);
-    }
-
-    /// The vertices `agent` may take next, best first: its own and its neighbours from
-    /// which the goal is reachable, by distance to the goal, unoccupied ones first, then by
-    /// id.
-    fn candidates(&self, agent: AgentId) -> Vec<Vertex> {
-        let here = self.here[agent];
-        let distances = &self.distances[agent];
-        let mut candidates = vec![here];
-        self.instance
-            .graph()
-            .neighbors(here, |next| candidates.push(next));
-        candidates.retain(|&vertex| distances[vertex].is_some());
-        candidates
-            .sort_by_key(|&vertex| (distances[vertex], self.occupant[vertex].is_some(), vertex));
-
-        candidates
     }
 
     /// Each agent's path, trimmed of trailing waits at its goal.

@@ -36,6 +36,8 @@
 //!   a few agents at a time; seeded ([`Lns2Config`]), neither optimal nor complete.
 //! - [`pibt()`]: priority inheritance with backtracking, one time step for all agents at a
 //!   time; very fast, neither optimal nor complete.
+//! - [`lacam()`]: lazy constraints addition search, a depth-first search over joint
+//!   configurations with PIBT as its successor generator; complete, not optimal.
 //! - [`pibt_turns()`]: PIBT*_T, PIBT for agents that face a heading, move only forward and
 //!   need time to turn, on any [`OrientedGraph`] such as a [`Grid`] ([`TurnResult`]).
 //! - [`pbs()`]: priority-based search, fast but neither optimal nor complete; [`pbs_lazy`]
@@ -58,7 +60,7 @@
 //!   Pareto-optimal plan when moves and waits cost vectors, shared or per agent, with an
 //!   opt-in feasibility check, conflict prioritization, bypass and disjoint splitting.
 //!
-//! Every solver but [`pbs_lazy`], [`lns2()`], [`pibt()`], [`pibt_turns()`], [`ca_star()`],
+//! Every solver but [`pbs_lazy`], [`lns2()`], [`pibt()`], [`lacam()`], [`pibt_turns()`], [`ca_star()`],
 //! [`whca_star()`], [`adpp()`] and [`rendezvous()`], which only seek a feasible plan, and [`focbs()`], which minimizes the sum of costs, takes an [`Objective`]: sum of
 //! costs or makespan.
 //! - [`space_time_astar`]: the single-agent low level under [`Constraint`]s, built on the
@@ -122,6 +124,7 @@ mod graph;
 mod icts;
 mod independence;
 mod instance;
+mod lacam;
 mod lns2;
 mod low_level;
 mod mdd;
@@ -155,6 +158,7 @@ pub use independence::cbs_id;
 #[cfg(feature = "parallel")]
 pub use independence::cbs_id_par;
 pub use instance::{Agent, AgentId, Instance, InstanceError, TaskAgent, TaskInstance, UaInstance};
+pub use lacam::lacam;
 pub use lns2::{Lns2Config, lns2};
 pub use low_level::space_time_astar;
 #[cfg(feature = "multi-objective")]

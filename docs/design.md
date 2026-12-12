@@ -2,7 +2,7 @@
 
 Multi-agent pathfinding (MAPF): find one path per agent so that no two agents collide,
 minimizing a joint objective. This crate hosts the conflict-based family (CBS, CBS-TA,
-FOCBS, ECBS, MO-CBS), ICTS, PBS, PIBT and the turn-aware PIBT*_T, cooperative A*,
+FOCBS, ECBS, MO-CBS), ICTS, PBS, PIBT, LaCAM over PIBT and the turn-aware PIBT*_T, cooperative A*,
 WHCA*, decentralized prioritized planning (ADPP) and rendezvous coordination, M*, EPEA* and MAPF-LNS2 (over SIPPS).
 
 These algorithms share the problem model, path conflicts, joint objectives, constraints
@@ -48,7 +48,7 @@ engine with pluggable policies.
   is `sum(len_i - 1)`.
 - **Makespan**: `max_i T_i`.
 
-Every solver but LNS2, PIBT, PIBT*_T, CA*, WHCA*, ADPP and rendezvous coordination, which
+Every solver but LNS2, PIBT, LaCAM, PIBT*_T, CA*, WHCA*, ADPP and rendezvous coordination, which
 only seek a feasible plan, and FOCBS, which
 minimizes the sum of costs, takes an `Objective` (`SumOfCosts` or `Makespan`). For CBS, both objectives
 use the same low level: each agent's path is the cheapest one under its constraints, so a CT node's makespan is
@@ -644,6 +644,57 @@ cross-check, the other hand-made cases) with no guarantee and at most 500 steps 
 tests, and it runs in the solver fuzz target. On the benchmark's eight-agent instance it
 takes about 58 µs (bench profile, shared machine) for 26 steps, with sum of costs 123
 against the optimum 92.
+
+## LaCAM (Okumura 2023)
+
+`lacam(instance, budget)`: lazy constraints addition search, Algorithm 1 of the AAAI paper.
+A depth-first search over joint configurations that uses PIBT as its successor generator.
+No objective, no quality guarantee, but complete.
+
+- **Configuration generator** (`pibt/generator.rs`). PIBT's one-step procedure, moved out
+  of `pibt` so both share it. It takes a list of fixed moves (agent, vertex) that it claims
+  before it plans the other agents in priority order, and returns `None` when the result
+  has a vertex or swap conflict: two fixed agents meet or swap, or a stuck agent stands
+  where a fixed one goes. The swap test is general ("the agent at my target has claimed my
+  vertex") instead of PIBT's "not the pusher's vertex"; without fixed moves the two are the
+  same, since only a pusher claims an unplanned agent's vertex. `pibt`'s plans and counters
+  are unchanged (checked on 400 random instances against the previous code).
+- **High level.** A node holds a configuration, its parent, its PIBT priorities (updated
+  from the parent's at the new configuration, as `pibt` does per step), the agents in
+  decreasing priority, and a FIFO queue of low-level nodes. The top of the stack is
+  checked for the goal, then pops one low-level node, queues its children and calls the
+  generator. A new configuration becomes a new node on the stack; a known one is pushed
+  again (the AAAI version; LaCAM* rewires instead); a failed generation pushes nothing. A
+  node with an empty queue is popped. Configurations are keys of a `BTreeMap<Vec<Vertex>,
+  NodeId>` (`no_std`), nodes live in a `Vec`.
+- **Low level.** A low-level node fixes the moves of the first `depth` agents of the
+  node's order, as a shared linked list (`Rc`), so a child costs one link. Expanding one
+  queues a child per move of the next agent: stay, then the graph's neighbours in their
+  order. The paper shuffles them; here the order is deterministic, which does not affect
+  completeness.
+- **Completeness and outcomes.** Every node's queue eventually fixes every move of every
+  agent, so every configuration reachable from the start is generated. An empty stack
+  therefore proves the instance unsolvable: `Unsolvable`, the corridor swap included. An
+  unreachable goal is `Unsolvable` at once. The proof enumerates the joint space, so it is
+  practical only for small instances.
+- **Budget.** Asked before every low-level expansion; `Stats::expanded` counts those
+  (calls of the generator) and `Stats::generated` the distinct configurations, the start
+  included. Memory grows with the configurations seen.
+- **No swap rule.** PIBT here has no PIBT+/LaCAM2 swap rule (only PIBT*_T has one); LaCAM
+  does not need it for completeness. It would make PIBT, and so LaCAM, faster on narrow
+  corridors.
+
+### Tests and measurements
+
+Unit tests: the corridor with a side pocket where PIBT livelocks, a crowded 5x5 grid with
+twelve agents, the corridor swap proven `Unsolvable`, trivial instances and the budget.
+LaCAM is one of the shared test solvers as a complete solver without a quality guarantee:
+the oracle property (also with 5 000 cases once) checks that it never claims `Unsolvable`
+on a solvable instance, and it runs in the cross-check and the solver fuzz target. On the
+benchmark's eight-agent instance its first low-level node at each configuration is plain
+PIBT, so it takes PIBT's 26 steps (26 expansions, sum of costs 122) in about 52 µs
+against PIBT's 38 µs. On 400 random 10x10 grids with 15% obstacles and 15 agents it solved
+343 where PIBT solved 258; with 40 agents 279 against 28, at 200 000 expansions.
 
 ## PIBT*_T (Tao, Yu and Hu 2026)
 
@@ -1266,6 +1317,11 @@ lower bound on 4-connected grids. Moves stay 4-connected, as in the MAPF benchma
 - **PBS in continuous time.** Lazy-CPBS (Signorile et al. 2026) runs lazy PBS over SIPP in
   continuous time for AGV fleets. `pbs_lazy` takes over the lazy child generation only;
   continuous time and a SIPP low level are a separate, larger step.
+- **LaCAM*** (Okumura, IJCAI 2023): the eventually optimal refinement of `lacam`, which
+  keeps searching after the first plan and rewires known configurations to cheaper
+  parents.
+- **LaCAM-PC** (arXiv:2612.10390): LaCAM with precedence constraints between agents.
+- **Distributed local guidance** (arXiv:2612.12689) on top of LaCAM.
 
 ## Cross-crate needs
 
@@ -1390,6 +1446,10 @@ level cannot yet (see ECBS).
 - K. Okumura, M. Machida, X. Défago, Y. Tamura. Priority inheritance with backtracking
   for iterative multi-agent path finding. IJCAI 2019; extended in arXiv:1901.11282v5,
   2022. (PIBT)
+- K. Okumura. LaCAM: search-based algorithm for quick multi-agent pathfinding. AAAI 2023.
+  (LaCAM)
+- K. Okumura. Improving LaCAM for scalable eventually optimal multi-agent pathfinding.
+  IJCAI 2023. (LaCAM*)
 - X. Jin, C. Qian, R. Zhang, G. Wu, X. Li, J. Jiang, W. Shang. Asymmetric decomposition
   for multi-agent path finding with unassigned agents. arXiv:2611.24108v1, 2026. (FOCBS)
 - Z. Tao, C. Yu, Y. Hu. Scalable iterative multi-agent path finding under turn

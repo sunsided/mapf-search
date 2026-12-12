@@ -246,6 +246,13 @@ proptest! {
         check(&grid, &agents, Solver::Pibt(objective))?;
     }
 
+    /// `LaCAM` plans are valid and no cheaper than the optimum, and `LaCAM`, being complete,
+    /// claims `Unsolvable` only on unsolvable instances.
+    #[test]
+    fn lacam_plans_are_valid((grid, agents) in instance(), objective in objective()) {
+        check(&grid, &agents, Solver::Lacam(objective))?;
+    }
+
     /// CA* plans are valid and no cheaper than the optimum; CA* may give up.
     #[test]
     fn ca_star_plans_are_valid((grid, agents) in instance(), objective in objective()) {
