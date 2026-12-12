@@ -207,18 +207,45 @@ impl<'a, G: Graph> Generator<'a, G> {
     }
 
     /// The vertices `agent` may take next, best first: its own and its neighbours from
-    /// which the goal is reachable, by distance to the goal, unoccupied ones first, then by
-    /// id.
+    /// which the goal is reachable, by distance to the goal, then by hindrance (fewer
+    /// first), unoccupied ones first, then by id.
     fn candidates(&self, agent: AgentId) -> Vec<Vertex> {
         let here = self.here[agent];
         let distances = &self.distances[agent];
+        let mut neighbors = Vec::new();
+        self.graph.neighbors(here, |next| {
+            if let Some(other) = self.occupant[next].filter(|&other| other != agent) {
+                neighbors.push(other);
+            }
+        });
+
         let mut candidates = vec![here];
         self.graph.neighbors(here, |next| candidates.push(next));
         candidates.retain(|&vertex| distances[vertex].is_some());
-        candidates
-            .sort_by_key(|&vertex| (distances[vertex], self.occupant[vertex].is_some(), vertex));
+        candidates.sort_by_key(|&vertex| {
+            (
+                distances[vertex],
+                self.hindrance(&neighbors, vertex),
+                self.occupant[vertex].is_some(),
+                vertex,
+            )
+        });
 
         candidates
+    }
+
+    /// The hindrance of a move to `vertex` (`LaCAM3`'s tie-break): how many of the agents
+    /// next to the mover, `neighbors`, `vertex` is closer to the goal of than their own
+    /// vertex, so that the move may stand in their way.
+    fn hindrance(&self, neighbors: &[AgentId], vertex: Vertex) -> usize {
+        neighbors
+            .iter()
+            .filter(|&&other| {
+                let at = self.here[other];
+                let distances = &self.distances[other];
+                at != vertex && distances[vertex] < distances[at]
+            })
+            .count()
     }
 }
 

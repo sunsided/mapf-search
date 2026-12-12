@@ -29,7 +29,7 @@ use search_core::Lexicographic;
 use self::landmarks::Landmarks;
 use crate::conflict_table::ConflictTable;
 use crate::constraint::ConstraintSet;
-use crate::graph::{Graph, Vertex, distances_to};
+use crate::graph::{Graph, Predecessors, Vertex, distances_to};
 use crate::instance::Agent;
 use crate::path::{Path, Time};
 
@@ -231,9 +231,11 @@ impl<G: Graph, P: Pricing> Successors for SpaceTime<'_, G, P> {
 
 /// Distance tables to each agent's goal, indexed by agent.
 pub(crate) fn distance_tables<G: Graph>(graph: &G, agents: &[Agent]) -> Vec<Vec<Option<u32>>> {
+    let predecessors = Predecessors::new(graph);
+
     agents
         .iter()
-        .map(|agent| distances_to(graph, agent.goal))
+        .map(|agent| predecessors.distances_to(agent.goal))
         .collect()
 }
 

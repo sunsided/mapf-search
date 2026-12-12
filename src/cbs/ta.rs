@@ -12,7 +12,7 @@ use heuristic_search::{Budget, Stats};
 
 use super::{CbsConfig, Search};
 use crate::assignment::Ranked;
-use crate::graph::{Graph, Vertex, distances_to};
+use crate::graph::{Graph, Predecessors, Vertex};
 use crate::instance::TaskInstance;
 use crate::path::Objective;
 use crate::solution::{MapfResult, Outcome};
@@ -99,9 +99,10 @@ pub fn cbs_ta_with<G: Graph>(
     let graph = instance.graph();
     let starts: Vec<Vertex> = instance.agents().iter().map(|agent| agent.start).collect();
     let goals = candidate_goals(instance);
+    let predecessors = Predecessors::new(graph);
     let distances: Vec<Vec<Option<u32>>> = goals
         .iter()
-        .map(|&goal| distances_to(graph, goal))
+        .map(|&goal| predecessors.distances_to(goal))
         .collect();
     let costs = cost_matrix(instance, &goals, &distances);
 
