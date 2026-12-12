@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/sunsided/mapf-search/compare/v0.4.0...v0.5.0) - 2026-12-12
+
+### Added
+
+- Add LaCAM over PIBT's configuration generator
+- Add pbs_lazy, PBS with lazy child generation
+
+### Changed
+
+- Ignore zizmor's ref-version-mismatch on the rust-toolchain pins
+
+### Dependencies
+
+- Bump the typos pre-commit hook to v1.53.0 ([#38](https://github.com/sunsided/mapf-search/pull/38))
+- Bump the typos pre-commit hook to v1.53.0
+
 ## [0.4.0](https://github.com/sunsided/mapf-search/compare/v0.3.0...v0.4.0) - 2026-11-28
 
 ### Added
