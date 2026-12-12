@@ -1,0 +1,77 @@
+//! The refinements of `LaCAM*` over `LaCAM`: the sum of loss of a step, its lower bound,
+//! the rewiring of costs and parents, and the pruning against the best plan.
+
+use alloc::collections::BinaryHeap;
+use alloc::vec::Vec;
+use core::cmp::Reverse;
+
+use super::{NodeId, Search};
+use crate::graph::{Graph, Vertex};
+
+impl<G: Graph> Search<'_, G> {
+    /// The sum of loss of the step from `from` to `to`: the number of agents that do not
+    /// start and end it at their goal.
+    pub(super) fn loss(&self, from: &[Vertex], to: &[Vertex]) -> u64 {
+        let paying = self
+            .instance
+            .agents()
+            .iter()
+            .zip(from.iter().zip(to))
+            .filter(|&(agent, (&from, &to))| !(from == agent.goal && to == agent.goal))
+            .count();
+
+        u64::try_from(paying).expect("the agent count fits in u64")
+    }
+
+    /// A lower bound of the sum of loss from `config` to the goals: the sum of the agents'
+    /// distances. An agent that cannot reach its goal from its vertex counts as
+    /// `u32::MAX`, so that such a node never beats a plan.
+    pub(super) fn lower_bound(&self, config: &[Vertex]) -> u64 {
+        config
+            .iter()
+            .zip(self.distances)
+            .map(|(&vertex, distances)| u64::from(distances[vertex].unwrap_or(u32::MAX)))
+            .sum()
+    }
+
+    /// Returns `true` if node `id` can lead to a plan cheaper than the best one, or no plan
+    /// is known yet.
+    pub(super) fn may_improve(&self, id: NodeId) -> bool {
+        let node = &self.nodes[id];
+
+        self.goal
+            .is_none_or(|goal| node.g + node.h < self.nodes[goal].g)
+    }
+
+    /// Returns `true` if a plan is known and node `id` cannot lead to a cheaper one.
+    pub(super) fn cannot_improve(&self, id: NodeId) -> bool {
+        self.goal.is_some() && !self.may_improve(id)
+    }
+
+    /// Lowers the costs reachable from node `from` over the known successor links, with
+    /// Dijkstra from `from`: each node whose cost drops gets the new parent. A node whose
+    /// cost drops is pushed on `stack` again if a plan is known and the node may improve it.
+    pub(super) fn rewire(&mut self, from: NodeId, stack: &mut Vec<NodeId>) {
+        let mut heap = BinaryHeap::from([Reverse((self.nodes[from].g, from))]);
+        while let Some(Reverse((g, id))) = heap.pop() {
+            if g > self.nodes[id].g {
+                continue;
+            }
+
+            for index in 0..self.nodes[id].neighbors.len() {
+                let next = self.nodes[id].neighbors[index];
+                let cost = g + self.loss(&self.nodes[id].config, &self.nodes[next].config);
+                if cost >= self.nodes[next].g {
+                    continue;
+                }
+
+                self.nodes[next].g = cost;
+                self.nodes[next].parent = Some(id);
+                heap.push(Reverse((cost, next)));
+                if self.goal.is_some() && self.may_improve(next) {
+                    stack.push(next);
+                }
+            }
+        }
+    }
+}

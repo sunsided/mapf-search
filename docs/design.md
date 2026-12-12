@@ -2,7 +2,7 @@
 
 Multi-agent pathfinding (MAPF): find one path per agent so that no two agents collide,
 minimizing a joint objective. This crate hosts the conflict-based family (CBS, CBS-TA,
-FOCBS, ECBS, MO-CBS), ICTS, PBS, PIBT, LaCAM over PIBT and the turn-aware PIBT*_T, cooperative A*,
+FOCBS, ECBS, MO-CBS), ICTS, PBS, PIBT, LaCAM and LaCAM* over PIBT and the turn-aware PIBT*_T, cooperative A*,
 WHCA*, decentralized prioritized planning (ADPP) and rendezvous coordination, M*, EPEA* and MAPF-LNS2 (over SIPPS).
 
 These algorithms share the problem model, path conflicts, joint objectives, constraints
@@ -49,7 +49,7 @@ engine with pluggable policies.
 - **Makespan**: `max_i T_i`.
 
 Every solver but LNS2, PIBT, LaCAM, PIBT*_T, CA*, WHCA*, ADPP and rendezvous coordination, which
-only seek a feasible plan, and FOCBS, which
+only seek a feasible plan, LaCAM*, which minimizes the sum of loss, and FOCBS, which
 minimizes the sum of costs, takes an `Objective` (`SumOfCosts` or `Makespan`). For CBS, both objectives
 use the same low level: each agent's path is the cheapest one under its constraints, so a CT node's makespan is
 a lower bound on the makespan of every solution below it, just as its SoC is for SoC.
@@ -709,6 +709,55 @@ against PIBT's 43 µs. On 400 random 10x10 grids with 15% obstacles and 15 agent
 rule raised LaCAM's counts from 345 and 287 and cut the time for the 400 instances from
 9.6 s to 3.2 s with 15 agents, and from 77 s to 37 s with 40.
 
+## LaCAM* (Okumura 2023)
+
+`lacam_star(instance, budget)`: the eventually optimal LaCAM of the IJCAI paper. It is
+the same search as `lacam` (`lacam.rs`, one `Search` with an `optimize` flag) with the
+refinements of `lacam/star.rs`.
+
+- **Cost.** The paper's sum of loss: a step costs the number of agents that do not start
+  and end it at their goal. This is not the crate's sum of costs, which also counts the
+  waits at a goal that an agent leaves again; no cost per configuration step can express
+  that, since whether a wait counts depends on later steps. An exact version would need a
+  "finished" flag per agent in the state, as the test oracle has, and many more states.
+  `Solved` from `lacam_star` therefore means optimal for the sum of loss; the plan's
+  `sum_of_costs` can be higher than the optimum CBS finds.
+- **Nodes.** Each high-level node also keeps `g`, the sum of loss of the best known way
+  from the start, `h`, the sum of the agents' distances (admissible for the sum of loss),
+  and the nodes of the successors generated from it.
+- **Rewiring.** When the generator returns a known configuration, the current node gets a
+  link to it, and Dijkstra from the current node over the links lowers `g` and rewires
+  parents. A node whose `g` drops is pushed again if a plan is known and `g + h` is below
+  the plan's cost. The known node itself is pushed again unless it cannot improve the plan.
+- **Goal and pruning.** The first goal configuration becomes the plan; the search goes on.
+  A node with `g + h` at or above the plan's cost is dropped, as is the goal node itself.
+  Rewiring lowers the plan's cost when it finds a cheaper way to the goal configuration.
+- **Outcomes.** An empty stack with a plan is `Solved` (optimal for the sum of loss),
+  without one `Unsolvable`. The budget stops the search with `Feasible` (the best plan so
+  far, a new `Outcome` variant) or, before any plan, `LimitReached`. `Outcome` is
+  `#[non_exhaustive]` now, so later anytime solvers need no breaking change.
+- **Differences to the reference code.** No random restarts (`lacam2` occasionally pushes
+  the start node again to diversify the search) and no random tie-breaks, so improvements
+  on large instances come slowly; the rewiring runs Dijkstra with a binary heap instead of
+  a FIFO label-correcting pass.
+
+### Tests and measurements
+
+Unit tests: a corridor with a pocket where LaCAM's first plan costs 10 and LaCAM* proves 8
+optimal, `Feasible` and `LimitReached` at the budget, the corridor swap proven
+`Unsolvable` and an instance already at its goals. The integration tests have an oracle for
+the sum of loss (Dijkstra over configurations, `optimal_loss`): a property test checks
+that every `Solved` plan has the optimal sum of loss and every `Feasible` one no lower
+(also with 5 000 cases once). LaCAM* is also a shared test solver like LaCAM, and it runs
+in the cross-check, the solver fuzz target and the benchmark.
+
+On 400 random 10x10 grids with 15% obstacles, both at 20 000 expansions: with 4 agents
+LaCAM* proved 343 plans optimal and returned 38 as `Feasible`; it found a cheaper plan
+than LaCAM in 122 of 381 and lowered the total sum of costs from 11 389 to 10 842. With 8
+agents it proved 60 and improved 100 of 367 (24 009 to 23 612), with 15 agents it proved
+none and improved 72 of 352 (50 861 to 50 322). On a crowded 5x5 grid with twelve agents it
+did not improve LaCAM's first plan within 100 000 expansions.
+
 ## PIBT*_T (Tao, Yu and Hu 2026)
 
 `pibt_turns(instance, headings, seed, budget)` plans agents that face a heading, move only
@@ -1330,9 +1379,6 @@ lower bound on 4-connected grids. Moves stay 4-connected, as in the MAPF benchma
 - **PBS in continuous time.** Lazy-CPBS (Signorile et al. 2026) runs lazy PBS over SIPP in
   continuous time for AGV fleets. `pbs_lazy` takes over the lazy child generation only;
   continuous time and a SIPP low level are a separate, larger step.
-- **LaCAM*** (Okumura, IJCAI 2023): the eventually optimal refinement of `lacam`, which
-  keeps searching after the first plan and rewires known configurations to cheaper
-  parents.
 - **LaCAM-PC** (arXiv:2612.10390): LaCAM with precedence constraints between agents.
 - **Distributed local guidance** (arXiv:2612.12689) on top of LaCAM.
 

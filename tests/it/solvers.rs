@@ -6,7 +6,7 @@ use heuristic_search::Limits;
 use mapf_search::{
     AdjacencyList, AdppConfig, Agent, CbsConfig, Graph, Grid, Instance, Lns2Config, MStarConfig,
     MapfResult, Objective, Outcome, Weight, WhcaConfig, adpp, ca_star, cbs_id, cbs_with, ecbs,
-    epea, icts, lacam, lns2, mstar_with, pbs, pbs_lazy, pibt, rendezvous, whca_star,
+    epea, icts, lacam, lacam_star, lns2, mstar_with, pbs, pbs_lazy, pibt, rendezvous, whca_star,
 };
 
 use crate::oracle::{assert_valid_plan, optimal_cost};
@@ -40,6 +40,9 @@ pub enum Solver {
     /// `LaCAM`; no guarantee, complete. It optimizes nothing; the objective is the one its
     /// plans are checked against.
     Lacam(Objective),
+    /// `LaCAM*`; complete, optimal for the sum of loss, which is neither objective: no
+    /// guarantee for the objective its plans are checked against.
+    LacamStar(Objective),
     /// Cooperative A*; no guarantee, incomplete. It optimizes nothing; the objective is the
     /// one its plans are checked against.
     CaStar(Objective),
@@ -65,7 +68,7 @@ impl Solver {
     }
 
     /// Every solver in a representative configuration, for `objective`.
-    pub fn all_for(objective: Objective) -> [Self; 18] {
+    pub fn all_for(objective: Objective) -> [Self; 19] {
         [
             Self::Cbs(CbsConfig::plain(objective)),
             Self::Cbs(CbsConfig::improved(objective)),
@@ -81,6 +84,7 @@ impl Solver {
             Self::Lns2(objective),
             Self::Pibt(objective),
             Self::Lacam(objective),
+            Self::LacamStar(objective),
             Self::CaStar(objective),
             Self::Whca(objective),
             Self::Adpp(objective),
@@ -110,6 +114,7 @@ impl Solver {
             // PIBT that has not finished a tiny instance in 500 steps oscillates.
             Self::Pibt(_) => pibt(instance, Limits::expansions(budget.min(500))),
             Self::Lacam(_) => lacam(instance, limits),
+            Self::LacamStar(_) => lacam_star(instance, limits),
             Self::CaStar(_) => ca_star(instance, limits),
             // Like PIBT, WHCA* that has not finished a tiny instance in 500 rounds oscillates.
             Self::Whca(_) => whca_star(
@@ -142,6 +147,7 @@ impl Solver {
             | Self::Lns2(objective)
             | Self::Pibt(objective)
             | Self::Lacam(objective)
+            | Self::LacamStar(objective)
             | Self::CaStar(objective)
             | Self::Whca(objective)
             | Self::Adpp(objective)
@@ -162,6 +168,7 @@ impl Solver {
             | Self::Lns2(_)
             | Self::Pibt(_)
             | Self::Lacam(_)
+            | Self::LacamStar(_)
             | Self::CaStar(_)
             | Self::Whca(_)
             | Self::Adpp(_)

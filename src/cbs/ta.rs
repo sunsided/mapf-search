@@ -212,7 +212,9 @@ mod tests {
                     best = Some(best.map_or(cost, |b| b.min(cost)));
                 }
                 Outcome::Unsolvable => {}
-                Outcome::LimitReached | Outcome::Exhausted => return Expected::Unknown,
+                Outcome::LimitReached | Outcome::Exhausted | Outcome::Feasible(_) => {
+                    return Expected::Unknown;
+                }
             }
         }
 
