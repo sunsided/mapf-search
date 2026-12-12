@@ -25,6 +25,13 @@ tasks:
       - npx tsc --project .
       - node --test tests/*.test.js
 
+  pack:
+    desc: Pack the built package into target/npm (VERSION=1.2.3)
+    requires:
+      vars: [VERSION]
+    cmds:
+      - node scripts/pack.js {{shellQuote .VERSION}}
+
   fmt:
     desc: Format the bindings (separate workspace, not covered by cargo fmt --all)
     cmds:

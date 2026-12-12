@@ -31,6 +31,22 @@ if (result.status === "solved" || result.status === "feasible") {
 }
 ```
 
+## Installation
+
+```sh
+npm install @sunsided/mapf-search
+```
+
+The same versions are on GitHub Packages. That registry needs a
+[token](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)
+with the scope `read:packages`, even for public packages, and this in `.npmrc`:
+
+```ini
+@sunsided:registry=https://npm.pkg.github.com
+```
+
+The package has the version of the crate it was built from.
+
 It works in browsers, Web Workers and Node 20 or newer, and with bundlers such as Vite,
 webpack and esbuild without any setup. The module is embedded in the JavaScript: about 590 kB
 with gzip.
