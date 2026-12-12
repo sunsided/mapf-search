@@ -1,5 +1,6 @@
 //! `LaCAM` ([`lacam`], Okumura 2023): lazy constraints addition search over joint
-//! configurations, with PIBT as the successor generator.
+//! configurations, with PIBT as the successor generator, and `LaCAM*` ([`lacam_star`],
+//! Okumura 2023), which goes on after the first plan until it has proven the best one.
 //!
 //! The high level is a depth-first search over configurations, one vertex per agent. Each
 //! high-level node keeps a queue of low-level nodes: sets of fixed moves, "agent `i` goes
@@ -11,21 +12,29 @@
 //! nodes fix every move of every agent, so the search reaches every configuration that is
 //! reachable: `LaCAM` is complete.
 //!
+//! `LaCAM*` keeps the cost `g` of the best known way to each configuration and the
+//! successors seen from it. When a successor is seen again, it runs Dijkstra from the
+//! current node over those edges to lower `g` and rewire parents ([`star`]). After the
+//! first plan, nodes whose `g` plus a lower bound of the rest cannot beat the plan are
+//! dropped; when the stack is empty, the plan is optimal.
+//!
 //! ```mermaid
 //! flowchart TD
 //!     start[node of the start configuration] --> top[look at the top node]
-//!     top -->|stack empty| unsolvable[Unsolvable]
-//!     top -->|goal configuration| solved[Solved: follow the parents]
-//!     top --> budget{budget exhausted?}
-//!     budget -->|yes| limit[LimitReached]
-//!     budget -->|no| low{low-level queue empty?}
-//!     low -->|yes| drop[drop the node] --> top
-//!     low -->|no| pop[pop fixed moves, queue one child per move of the next agent]
+//!     top -->|stack empty| done[Solved with the best plan, or Unsolvable]
+//!     top -->|goal configuration| goal[LaCAM: Solved; LaCAM*: keep the plan]
+//!     top --> prune{queue empty, or LaCAM* cannot improve the plan?}
+//!     prune -->|yes| drop[drop the node] --> top
+//!     prune -->|no| budget{budget exhausted?}
+//!     budget -->|yes| limit[LimitReached, or LaCAM*: Feasible with the plan]
+//!     budget -->|no| pop[pop fixed moves, queue one child per move of the next agent]
 //!     pop --> pibt[PIBT with the moves fixed]
 //!     pibt -->|conflict| top
-//!     pibt -->|seen before| again[push the known node again] --> top
+//!     pibt -->|seen before| again[LaCAM*: rewire; push the known node again] --> top
 //!     pibt -->|new| push[push a new node] --> top
 //! ```
+
+mod star;
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
@@ -73,7 +82,63 @@ use crate::solution::{MapfResult, Outcome, Solution};
 /// assert_eq!(first_conflict(&solution.paths), None);
 /// # Ok::<(), mapf_search::InstanceError>(())
 /// ```
-pub fn lacam<G: Graph>(instance: &Instance<G>, mut budget: impl Budget<Stats>) -> MapfResult {
+pub fn lacam<G: Graph>(instance: &Instance<G>, budget: impl Budget<Stats>) -> MapfResult {
+    search(instance, false, budget)
+}
+
+/// Finds a plan with `LaCAM*`, `LaCAM` that goes on after the first plan, and returns the
+/// optimal plan for the sum of loss: each agent pays 1 for every step, except a step that
+/// it starts and ends at its goal.
+///
+/// The sum of loss is not this crate's sum of costs: an agent that waits at its goal and
+/// leaves it again pays nothing for those waits here, but its cost counts them. So the plan
+/// can have a higher [`Solution::sum_of_costs`] than the one [`cbs`](crate::cbs()) finds.
+///
+/// - [`Outcome::Solved`]: `LaCAM*` saw every configuration that could lead to a cheaper
+///   plan; the plan is optimal for the sum of loss.
+/// - [`Outcome::Feasible`]: the budget stopped the search after it found a plan; the plan
+///   is the best one found so far, without a proof.
+/// - [`Outcome::LimitReached`]: the budget stopped the search before it found a plan.
+/// - [`Outcome::Unsolvable`]: like [`lacam`], `LaCAM*` saw every reachable configuration
+///   without a plan.
+///
+/// The proof of optimality needs the configurations around the plan, which grow
+/// exponentially with the number of agents: on all but small instances, expect
+/// [`Outcome::Feasible`], and pass a budget.
+///
+/// `budget` is asked before every low-level expansion; [`MapfResult::stats`] counts as for
+/// [`lacam`].
+///
+/// # Examples
+///
+/// ```
+/// use mapf_search::{Agent, Grid, Instance, Limits, Outcome, lacam_star};
+///
+/// // Two agents cross a free 3x3 grid; one must give way to the other.
+/// let grid = Grid::new(3, 3);
+/// let agents = vec![
+///     Agent { start: grid.vertex(0, 1), goal: grid.vertex(2, 1) },
+///     Agent { start: grid.vertex(1, 0), goal: grid.vertex(1, 2) },
+/// ];
+/// let instance = Instance::new(grid, agents)?;
+///
+/// let result = lacam_star(&instance, Limits::expansions(100_000));
+/// let Outcome::Solved(solution) = result.outcome else {
+///     panic!("the search ends before its budget");
+/// };
+/// assert_eq!(solution.sum_of_costs, 5);
+/// # Ok::<(), mapf_search::InstanceError>(())
+/// ```
+pub fn lacam_star<G: Graph>(instance: &Instance<G>, budget: impl Budget<Stats>) -> MapfResult {
+    search(instance, true, budget)
+}
+
+/// Runs `LaCAM` on `instance`, or `LaCAM*` if `optimize` is set.
+fn search<G: Graph>(
+    instance: &Instance<G>,
+    optimize: bool,
+    mut budget: impl Budget<Stats>,
+) -> MapfResult {
     let distances = distance_tables(instance.graph(), instance.agents());
     let Some(start_distance) = start_distances(instance, &distances) else {
         return MapfResult {
@@ -84,9 +149,12 @@ pub fn lacam<G: Graph>(instance: &Instance<G>, mut budget: impl Budget<Stats>) -
 
     let mut search = Search {
         instance,
+        distances: &distances,
         generator: Generator::new(instance.graph(), &distances),
+        optimize,
         nodes: Vec::new(),
         seen: BTreeMap::new(),
+        goal: None,
         stats: Stats::default(),
     };
     let start = instance.agents().iter().map(|agent| agent.start).collect();
@@ -121,8 +189,16 @@ type NodeId = usize;
 struct Node {
     /// Each agent's vertex, indexed by agent.
     config: Vec<Vertex>,
-    /// The node this one was first generated from; `None` for the start.
+    /// The node on the cheapest known way from the start; `None` for the start. For
+    /// `LaCAM`, the node this one was first generated from.
     parent: Option<NodeId>,
+    /// The sum of loss of the cheapest known way from the start.
+    g: u64,
+    /// A lower bound of the sum of loss from here to the goals: the sum of the agents'
+    /// distances to their goals.
+    h: u64,
+    /// The nodes of the successors generated from this one. Kept only by `LaCAM*`.
+    neighbors: Vec<NodeId>,
     /// The priorities at this configuration.
     priorities: Priorities,
     /// Every agent by decreasing priority: the order in which the low level fixes moves.
@@ -178,12 +254,18 @@ impl Moves {
 struct Search<'a, G> {
     /// The instance being solved.
     instance: &'a Instance<G>,
+    /// Distances to each agent's goal, indexed by agent.
+    distances: &'a [Vec<Option<u32>>],
     /// Generates successor configurations.
     generator: Generator<'a, G>,
+    /// `true` for `LaCAM*`, `false` for `LaCAM`.
+    optimize: bool,
     /// Every high-level node, indexed by [`NodeId`].
     nodes: Vec<Node>,
     /// The node of each configuration seen.
     seen: BTreeMap<Vec<Vertex>, NodeId>,
+    /// The node of the goal configuration, once seen.
+    goal: Option<NodeId>,
     /// Counters reported in [`MapfResult::stats`].
     stats: Stats,
 }
@@ -193,27 +275,66 @@ impl<G: Graph> Search<'_, G> {
     fn run(&mut self, budget: &mut impl Budget<Stats>) -> Outcome {
         let mut stack = Vec::from([0]);
         while let Some(&id) = stack.last() {
-            if all_at_goals(&self.nodes[id].config, self.instance.agents()) {
-                return Outcome::Solved(Solution::new(self.paths_to(id)));
+            if self.goal.is_none() && all_at_goals(&self.nodes[id].config, self.instance.agents()) {
+                self.goal = Some(id);
+                if !self.optimize {
+                    break;
+                }
+
+                continue;
+            }
+
+            if self.nodes[id].queue.is_empty() || self.cannot_improve(id) {
+                stack.pop();
+                continue;
             }
 
             if budget.exhausted(&self.stats) {
-                return Outcome::LimitReached;
+                return self.goal.map_or(Outcome::LimitReached, |goal| {
+                    Outcome::Feasible(Solution::new(self.paths_to(goal)))
+                });
             }
 
-            let Some(moves) = self.nodes[id].queue.pop_front() else {
-                stack.pop();
-                continue;
-            };
-
+            let moves = self.nodes[id]
+                .queue
+                .pop_front()
+                .expect("the queue is not empty: checked above");
             self.stats.expanded += 1;
             self.queue_children(id, &moves);
-            if let Some(successor) = self.successor(id, &moves) {
-                stack.push(successor);
-            }
+            self.visit_successor(id, &moves, &mut stack);
         }
 
-        Outcome::Unsolvable
+        self.goal.map_or(Outcome::Unsolvable, |goal| {
+            Outcome::Solved(Solution::new(self.paths_to(goal)))
+        })
+    }
+
+    /// Generates the successor of node `id` with `moves` fixed and pushes its node on
+    /// `stack`: a new node, or a known one if it may still lead to a cheaper plan. For
+    /// `LaCAM*`, a known node is first linked to `id` and the costs are rewired.
+    fn visit_successor(&mut self, id: NodeId, moves: &Moves, stack: &mut Vec<NodeId>) {
+        let node = &self.nodes[id];
+        let Some(config) = self
+            .generator
+            .step(&node.config, &node.order, &moves.to_vec())
+        else {
+            return;
+        };
+
+        let Some(&known) = self.seen.get(&config) else {
+            let priorities = node.priorities.clone();
+            let new = self.add(config, Some(id), priorities);
+            stack.push(new);
+            return;
+        };
+
+        if self.optimize {
+            self.link(id, known, stack);
+        }
+
+        if self.may_improve(known) {
+            stack.push(known);
+        }
     }
 
     /// Queues one child of `moves` per move of the next agent in the order of node `id`:
@@ -235,22 +356,6 @@ impl<G: Graph> Search<'_, G> {
         self.nodes[id].queue.extend(children);
     }
 
-    /// The node of the configuration PIBT generates from node `id` with `moves` fixed,
-    /// added if new; `None` if PIBT finds no conflict-free configuration.
-    fn successor(&mut self, id: NodeId, moves: &Moves) -> Option<NodeId> {
-        let node = &self.nodes[id];
-        let config = self
-            .generator
-            .step(&node.config, &node.order, &moves.to_vec())?;
-        if let Some(&known) = self.seen.get(&config) {
-            return Some(known);
-        }
-
-        let priorities = node.priorities.clone();
-
-        Some(self.add(config, Some(id), priorities))
-    }
-
     /// Adds the node of `config`, new, reached from `parent`, whose priorities were
     /// `priorities` there, and returns its id.
     fn add(
@@ -261,10 +366,24 @@ impl<G: Graph> Search<'_, G> {
     ) -> NodeId {
         let id = self.nodes.len();
         let order = priorities.update(&config, self.instance.agents());
+        let g = parent.map_or(0, |parent| {
+            let parent = &self.nodes[parent];
+            parent.g + self.loss(&parent.config, &config)
+        });
+        let h = self.lower_bound(&config);
+        if self.optimize {
+            if let Some(parent) = parent {
+                self.nodes[parent].neighbors.push(id);
+            }
+        }
+
         self.seen.insert(config.clone(), id);
         self.nodes.push(Node {
             config,
             parent,
+            g,
+            h,
+            neighbors: Vec::new(),
             priorities,
             order,
             queue: VecDeque::from([Moves::default()]),
@@ -392,5 +511,64 @@ mod tests {
 
         assert_eq!(result.outcome, Outcome::LimitReached);
         assert_eq!(result.stats.expanded, 1);
+    }
+
+    /// In a corridor with a pocket two agents swap ends. `LaCAM`'s first plan has one agent
+    /// wait in the pocket for the other's whole walk; `LaCAM*` proves a cheaper plan
+    /// optimal.
+    #[test]
+    fn lacam_star_improves_the_first_plan() {
+        let grid = Grid::parse(&["....", "@.@@"]);
+        let agents = vec![Agent { start: 0, goal: 3 }, Agent { start: 3, goal: 0 }];
+        let instance = Instance::new(grid, agents).expect("valid");
+
+        let first = lacam(&instance, Limits::expansions(100_000));
+        let best = lacam_star(&instance, Limits::expansions(100_000));
+
+        assert_solved(&instance, &best);
+        assert_eq!(first.solution().map(|s| s.sum_of_costs), Some(10));
+        assert_eq!(best.solution().map(|s| s.sum_of_costs), Some(8));
+    }
+
+    /// A budget that stops `LaCAM*` after its first plan gives that plan as `Feasible`; a
+    /// budget that stops it before gives `LimitReached`.
+    #[test]
+    fn lacam_star_returns_the_best_plan_at_the_budget() {
+        let agents = (0..12)
+            .map(|i| Agent {
+                start: i,
+                goal: 24 - i,
+            })
+            .collect();
+        let instance = Instance::new(Grid::new(5, 5), agents).expect("valid");
+
+        let early = lacam_star(&instance, Limits::expansions(1));
+        let late = lacam_star(&instance, Limits::expansions(100));
+
+        assert_eq!(early.outcome, Outcome::LimitReached);
+        assert!(matches!(late.outcome, Outcome::Feasible(_)));
+        assert_solved(&instance, &late);
+    }
+
+    /// `LaCAM*` is complete like `LaCAM`: it proves the corridor swap unsolvable, and an
+    /// instance already at its goals is solved at once.
+    #[test]
+    fn lacam_star_ends_like_lacam() {
+        let corridor = Instance::new(
+            Grid::new(3, 1),
+            vec![Agent { start: 0, goal: 2 }, Agent { start: 2, goal: 0 }],
+        )
+        .expect("valid");
+        let home =
+            Instance::new(Grid::new(2, 1), vec![Agent { start: 1, goal: 1 }]).expect("valid");
+
+        assert_eq!(
+            lacam_star(&corridor, Limits::expansions(1_000)).outcome,
+            Outcome::Unsolvable
+        );
+        assert_eq!(
+            lacam_star(&home, Limits::NONE).outcome,
+            Outcome::Solved(Solution::new(vec![vec![1]]))
+        );
     }
 }

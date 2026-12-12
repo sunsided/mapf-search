@@ -3,12 +3,12 @@
 //! conflict-free and within its guarantee over the optimal sum of costs or makespan.
 
 use mapf_search::{
-    Agent, CbsConfig, CbsHeuristic, Grid, Instance, MStarConfig, Objective, Outcome, Splitting,
-    Vertex, Weight, first_conflict,
+    Agent, CbsConfig, CbsHeuristic, Grid, Instance, Limits, MStarConfig, Objective, Outcome,
+    Splitting, Vertex, Weight, first_conflict, lacam_star,
 };
 use proptest::prelude::*;
 
-use crate::oracle::{assert_valid_plan, optimal_cost};
+use crate::oracle::{assert_valid_plan, optimal_cost, optimal_loss, plan_loss};
 use crate::solvers::{Solver, assert_within};
 
 /// High-level expansions a solver may use on solvable instances.
@@ -88,7 +88,7 @@ fn check(grid: &Grid, agents: &[Agent], solver: Solver) -> Result<(), TestCaseEr
     let result = solver.run(&instance, budget);
 
     match (optimum, result.outcome) {
-        (Some(optimum), Outcome::Solved(solution)) => {
+        (Some(optimum), Outcome::Solved(solution) | Outcome::Feasible(solution)) => {
             let (soc, makespan) = assert_valid_plan(grid, agents, &solution.paths);
             prop_assert_eq!(first_conflict(&solution.paths), None);
             prop_assert_eq!((solution.sum_of_costs, solution.makespan), (soc, makespan));
@@ -251,6 +251,31 @@ proptest! {
     #[test]
     fn lacam_plans_are_valid((grid, agents) in instance(), objective in objective()) {
         check(&grid, &agents, Solver::Lacam(objective))?;
+    }
+
+    /// `LaCAM*` plans are valid and no cheaper than the optimum, and `LaCAM*`, being
+    /// complete, claims `Unsolvable` only on unsolvable instances.
+    #[test]
+    fn lacam_star_plans_are_valid((grid, agents) in instance(), objective in objective()) {
+        check(&grid, &agents, Solver::LacamStar(objective))?;
+    }
+
+    /// A `Solved` plan of `LaCAM*` has the optimal sum of loss, and a `Feasible` one no
+    /// lower sum of loss.
+    #[test]
+    fn lacam_star_is_loss_optimal((grid, agents) in instance()) {
+        let optimum = optimal_loss(&grid, &agents);
+        let instance = Instance::new(grid, agents.clone()).expect("valid by construction");
+        match (optimum, lacam_star(&instance, Limits::expansions(SOLVABLE_BUDGET)).outcome) {
+            (Some(optimum), Outcome::Solved(solution)) => {
+                prop_assert_eq!(plan_loss(&agents, &solution.paths), optimum);
+            }
+            (Some(optimum), Outcome::Feasible(solution)) => {
+                prop_assert!(plan_loss(&agents, &solution.paths) >= optimum);
+            }
+            (Some(_), Outcome::LimitReached) | (None, Outcome::Unsolvable | Outcome::LimitReached) => {}
+            (optimum, outcome) => prop_assert!(false, "oracle {optimum:?}: {outcome:?}"),
+        }
     }
 
     /// CA* plans are valid and no cheaper than the optimum; CA* may give up.

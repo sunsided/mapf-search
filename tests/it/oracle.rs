@@ -162,6 +162,99 @@ pub fn optimal_cost<G: Graph>(graph: &G, agents: &[Agent], objective: Objective)
     }
 }
 
+/// The configuration space of `agents` on `graph` priced by the sum of loss: an agent pays
+/// 1 for every step except one it starts and ends at its goal.
+struct Loss<'a, G> {
+    /// The graph.
+    graph: &'a G,
+    /// The agents.
+    agents: &'a [Agent],
+}
+
+impl<G: Graph> Loss<'_, G> {
+    /// Extends the partial step `picked` by one agent at a time and emits every
+    /// collision-free completion with its loss.
+    fn combine(
+        &self,
+        here: &[Vertex],
+        picked: &mut Vec<Choice>,
+        emit: &mut impl FnMut((), Vec<Vertex>, u32),
+    ) {
+        let index = picked.len();
+        if index == self.agents.len() {
+            let next: Vec<Vertex> = picked.iter().map(|choice| choice.next).collect();
+            emit((), next.clone(), loss(self.agents, here, &next));
+            return;
+        }
+
+        let mut targets = vec![here[index]];
+        self.graph.neighbors(here[index], |next| targets.push(next));
+        for next in targets {
+            let choice = Choice {
+                next,
+                finish: false,
+            };
+            if collides(here, picked, choice) {
+                continue;
+            }
+
+            picked.push(choice);
+            self.combine(here, picked, emit);
+            picked.pop();
+        }
+    }
+}
+
+impl<G: Graph> Successors for Loss<'_, G> {
+    type State = Vec<Vertex>;
+    type Action = ();
+    type Cost = u32;
+
+    fn successors(&self, here: &Vec<Vertex>, mut emit: impl FnMut((), Vec<Vertex>, u32)) {
+        self.combine(here, &mut Vec::new(), &mut emit);
+    }
+}
+
+/// The sum of loss of one joint step from `here` to `next`: the agents that do not start
+/// and end it at their goal.
+fn loss(agents: &[Agent], here: &[Vertex], next: &[Vertex]) -> u32 {
+    let paying = agents
+        .iter()
+        .zip(here.iter().zip(next))
+        .filter(|&(agent, (&from, &to))| !(from == agent.goal && to == agent.goal))
+        .count();
+
+    u32::try_from(paying).expect("few agents")
+}
+
+/// The sum of loss of `paths`, each padded with waits at its end to the longest.
+pub fn plan_loss(agents: &[Agent], paths: &[Vec<Vertex>]) -> u32 {
+    let steps = paths.iter().map(Vec::len).max().unwrap_or(0);
+    let at = |time: usize| -> Vec<Vertex> {
+        paths
+            .iter()
+            .map(|path| path[time.min(path.len() - 1)])
+            .collect()
+    };
+
+    (1..steps)
+        .map(|time| loss(agents, &at(time - 1), &at(time)))
+        .sum()
+}
+
+/// The optimal sum of loss for `agents` on `graph`, or `None` if the instance is
+/// unsolvable.
+pub fn optimal_loss<G: Graph>(graph: &G, agents: &[Agent]) -> Option<u32> {
+    let start: Vec<Vertex> = agents.iter().map(|agent| agent.start).collect();
+    let goal = |config: &Vec<Vertex>| config.iter().zip(agents).all(|(&v, a)| v == a.goal);
+
+    match dijkstra(&Loss { graph, agents }, start, &goal, Limits::NONE).outcome {
+        Outcome::Found(solution) => Some(solution.cost),
+        Outcome::Unsolvable => None,
+        Outcome::LimitReached | Outcome::Cutoff => unreachable!("the oracle runs without limits"),
+    }
+}
+
 /// Checks a plan without the crate's conflict detector: every path starts at its start,
 /// ends at its goal, moves only along edges or waits, and no two agents share a vertex or
 /// swap along an edge at any time, counting agents that wait at their goal.

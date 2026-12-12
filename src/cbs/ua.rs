@@ -153,7 +153,10 @@ pub fn focbs_with<G: Graph>(
             })
         }
         Outcome::Unsolvable => UaOutcome::Unsolvable,
-        Outcome::LimitReached | Outcome::Exhausted => UaOutcome::LimitReached,
+        // CBS is not anytime: it never returns `Feasible`.
+        Outcome::LimitReached | Outcome::Exhausted | Outcome::Feasible(_) => {
+            UaOutcome::LimitReached
+        }
     };
 
     UaResult {

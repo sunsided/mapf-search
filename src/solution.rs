@@ -40,12 +40,19 @@ impl Solution {
 }
 
 /// How a solver run ended.
+///
+/// New variants may be added in a minor release, so a `match` needs a wildcard arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     /// A conflict-free solution. Its quality is what the solver guarantees: optimal for
-    /// CBS, CBS-TA, ICTS, M* and EPEA*, within the suboptimality factor for ECBS, none for PBS,
-    /// PIBT, `LaCAM` and LNS2.
+    /// CBS, CBS-TA, ICTS, M* and EPEA*, optimal for the sum of loss for `LaCAM*`, within the
+    /// suboptimality factor for ECBS, none for PBS, PIBT, `LaCAM` and LNS2.
     Solved(Solution),
+    /// A conflict-free solution from an anytime solver ([`lacam_star`](crate::lacam_star()))
+    /// that the [`Budget`](crate::Budget) stopped before it proved the solution optimal.
+    /// The solution is the best one it found.
+    Feasible(Solution),
     /// Proven unsolvable: an agent cannot reach its goal even alone, or a complete solver
     /// ran out of options.
     Unsolvable,
@@ -68,11 +75,11 @@ pub struct MapfResult {
 }
 
 impl MapfResult {
-    /// The solution, if one was found.
+    /// The solution, if one was found, proven optimal or not.
     #[must_use]
     pub fn solution(&self) -> Option<&Solution> {
         match &self.outcome {
-            Outcome::Solved(solution) => Some(solution),
+            Outcome::Solved(solution) | Outcome::Feasible(solution) => Some(solution),
             Outcome::Unsolvable | Outcome::LimitReached | Outcome::Exhausted => None,
         }
     }

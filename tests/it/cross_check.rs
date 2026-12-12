@@ -67,7 +67,7 @@ fn solve(grid: &Grid, agents: &[Agent], solver: Solver) -> Outcome {
         _ => BUDGET,
     };
     let outcome = solver.run(&instance, budget).outcome;
-    if let Outcome::Solved(solution) = &outcome {
+    if let Outcome::Solved(solution) | Outcome::Feasible(solution) = &outcome {
         let checked = assert_valid_plan(grid, agents, &solution.paths);
         assert_eq!(
             checked,
@@ -79,10 +79,10 @@ fn solve(grid: &Grid, agents: &[Agent], solver: Solver) -> Outcome {
     outcome
 }
 
-/// The value of `objective` of a solved outcome.
+/// The value of `objective` of an outcome with a plan, proven optimal or not.
 fn cost(outcome: &Outcome, objective: Objective) -> Option<u32> {
     match outcome {
-        Outcome::Solved(solution) => Some(solution.cost(objective)),
+        Outcome::Solved(solution) | Outcome::Feasible(solution) => Some(solution.cost(objective)),
         _ => None,
     }
 }
@@ -105,7 +105,7 @@ fn agree(
 
     let solved = outcomes
         .iter()
-        .any(|(_, outcome)| matches!(outcome, Outcome::Solved(_)));
+        .any(|(_, outcome)| matches!(outcome, Outcome::Solved(_) | Outcome::Feasible(_)));
     let proven = outcomes
         .iter()
         .any(|(_, outcome)| *outcome == Outcome::Unsolvable);
@@ -164,6 +164,7 @@ proptest! {
             Solver::Lns2(objective),
             Solver::Pibt(objective),
             Solver::Lacam(objective),
+            Solver::LacamStar(objective),
             Solver::CaStar(objective),
             Solver::Whca(objective),
             Solver::Adpp(objective),

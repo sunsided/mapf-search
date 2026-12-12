@@ -9,7 +9,7 @@
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 
 Multi-agent pathfinding: CBS, CBS-TA, ECBS, ICTS, PBS, PIBT (also for agents that need time
-to turn), LaCAM, cooperative A\*, WHCA\* and decentralized prioritized planning (ADPP), M\*, EPEA\*, MAPF-LNS2 and multi-objective MO-CBS on
+to turn), LaCAM and LaCAM\*, cooperative A\*, WHCA\* and decentralized prioritized planning (ADPP), M\*, EPEA\*, MAPF-LNS2 and multi-objective MO-CBS on
 grids and general graphs.
 
 Given a graph and a set of agents with start and goal vertices, the solvers find one path per
@@ -17,7 +17,7 @@ agent so that no two agents ever share a vertex or swap along an edge. CBS, ICTS
 EPEA\* minimize the sum of costs or the makespan, ECBS stays within a given factor of the optimum,
 and PBS, PIBT, LaCAM, cooperative A\*, WHCA\*, ADPP and MAPF-LNS2 trade optimality for speed. CBS-TA also picks the goals: each agent gets one of its
 candidate goals, optimally over all assignments. The optimal solvers are checked against a joint-space oracle by
-property tests, and M\*, EPEA\* and LaCAM also prove when an instance has no solution. The crate is
+property tests, LaCAM\* goes on after its first plan until it proves the plan optimal for the sum of loss, and M\*, EPEA\* and LaCAM also prove when an instance has no solution. The crate is
 `no_std` with `alloc`, uses the A\* of
 [heuristic-search](https://github.com/sunsided/heuristic-search) as its single-agent low
 level, and reads the Moving AI `.map` and `.scen` benchmark formats.
@@ -76,6 +76,9 @@ mapf-search = "0.1"
   time, very fast, neither optimal nor complete (`pibt`)
 - LaCAM, lazy constraints addition search: a depth-first search over joint configurations
   with PIBT as its successor generator; complete, not optimal (`lacam`)
+- LaCAM\*, LaCAM that goes on after the first plan and rewires known configurations to
+  cheaper parents: anytime, and optimal for the sum of loss when it ends before its budget
+  (`lacam_star`)
 - PIBT\*_T, PIBT for robots that face a heading, move only forward and need time to turn in
   place, with cycle handling, swaps and a push escape trigger, on grids or any
   `OrientedGraph`; seeded, neither optimal nor complete (`pibt_turns`, `TurnResult`)
