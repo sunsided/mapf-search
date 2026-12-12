@@ -244,9 +244,9 @@ adapter that implements `Successors`:
 - **Heuristic** `h(v, t) = max(dist(v, goal), blocked_until(goal) + 1 - t)`, where `dist`
   is an exact backward BFS table per agent computed once per CBS run. `None` for
   vertices that cannot reach the goal, so they are dropped. The tables of all agents share
-  one in-neighbour index (`graph::Predecessors`, two allocations for the whole graph);
-  building it per agent took most of the time of PIBT and LaCAM on 32x32 maps with 100
-  agents.
+  one in-neighbour index (`graph::Predecessors`, two allocations for the whole graph)
+  instead of building one per agent. (PIBT and LaCAM compute their distances lazily
+  instead; see PIBT.)
 - **Horizon.** The time-expanded graph is infinite, so A* alone would never report
   `Unsolvable`. After `latest_step()` the constraints are gone, and from any vertex that
   can reach the goal, it is reached within `n - 1` more steps. So successors beyond
@@ -636,6 +636,13 @@ which every agent stands at its goal. No objective, no quality guarantee, not co
   in a corridor with a pocket that swap places were such a case before the hindrance
   tie-break, and an agent at its goal in such a corridor before the swap rule.)
   `Unsolvable` only means an agent cannot reach its goal even alone.
+- **Distances** (`pibt/distances.rs`, shared with LaCAM). Each agent's distances to its
+  goal come from a backward breadth-first search that runs only until the vertex asked
+  for is reached, and resumes from there on the next miss, as in lacam0 and mapf-rs. PIBT
+  asks only about vertices near the agents, so on a large map most of each table is never
+  computed. The edges are copied once per run into compact out- and in-neighbour indices
+  (`graph::Successors`, `graph::Predecessors`); the generator and the swap rule walk the
+  out-neighbour index, which spares them the per-call work of a `Grid`.
 - **Budget.** Asked before every time step; `Stats::expanded` counts steps and
   `Stats::generated` per-agent decisions.
 
@@ -656,10 +663,11 @@ which every agent stands at its goal. No objective, no quality guarantee, not co
 
 Unit tests: a crowded 5x5 grid with twelve agents, an agent pushed off its goal on a
 cycle, the swap through a pocket, the livelock on a ring, the corridor swap stopping at the budget,
-and trivial instances. PIBT is one of the shared test solvers (oracle property test,
+trivial instances, and the lazy distances against the full tables on a grid and on a
+directed graph. PIBT is one of the shared test solvers (oracle property test,
 cross-check, the other hand-made cases) with no guarantee and at most 500 steps in the
 tests, and it runs in the solver fuzz target. On the benchmark's eight-agent instance it
-takes about 34 µs (release profile, shared machine) for 20 steps, with sum of costs 123
+takes about 30 µs (release profile, shared machine) for 20 steps, with sum of costs 123
 against the optimum 92; without the hindrance tie-break it took 22 steps, sum of costs 120,
 and without the swap rule 26 steps, sum of costs 122. On 400 random 10x10 grids with 15%
 obstacles, the swap rule raised the instances PIBT solves within 500 steps from 263 to 289
@@ -686,13 +694,15 @@ No objective, no quality guarantee, but complete.
   checked for the goal, then pops one low-level node, queues its children and calls the
   generator. A new configuration becomes a new node on the stack; a known one is pushed
   again (the AAAI version; LaCAM* rewires instead); a failed generation pushes nothing. A
-  node with an empty queue is popped. Configurations are keys of a `BTreeMap<Vec<Vertex>,
-  NodeId>` (`no_std`), nodes live in a `Vec`.
+  node with an empty queue is popped. Configurations are keys of a `BTreeMap<Rc<[Vertex]>,
+  NodeId>` (`no_std`) that shares each configuration with its node; nodes live in a `Vec`.
 - **Low level.** A low-level node fixes the moves of the first `depth` agents of the
-  node's order, as a shared linked list (`Rc`), so a child costs one link. Expanding one
-  queues a child per move of the next agent: stay, then the graph's neighbours in their
-  order. The paper shuffles them; here the order is deterministic, which does not affect
-  completeness.
+  node's order: its last move and the index of the low-level node before it, in one list
+  per high-level node. A child costs no allocation of its own, and the queue is the
+  unexpanded rest of that list. (With an `Rc` per child and more vectors per node, 1 s LaCAM*
+  runs ended after up to 1.44 s, most of it spent freeing the search.) Expanding one queues a child per move of the next agent: stay, then the
+  graph's neighbours in their order. The paper shuffles them; here the order is
+  deterministic, which does not affect completeness.
 - **Completeness and outcomes.** Every node's queue eventually fixes every move of every
   agent, so every configuration reachable from the start is generated. An empty stack
   therefore proves the instance unsolvable: `Unsolvable`, the corridor swap included. An
@@ -713,12 +723,13 @@ LaCAM is one of the shared test solvers as a complete solver without a quality g
 the oracle property (also with 5 000 cases once) checks that it never claims `Unsolvable`
 on a solvable instance, and it runs in the cross-check and the solver fuzz target. On the
 benchmark's eight-agent instance its first low-level node at each configuration is plain
-PIBT, so it takes PIBT's 20 steps (20 expansions, sum of costs 123) in about 50 µs
-against PIBT's 34 µs. On 400 random 10x10 grids with 15% obstacles and 15 agents it solved
+PIBT, so it takes PIBT's 20 steps (20 expansions, sum of costs 123) in about the same 30
+µs. On 400 random 10x10 grids with 15% obstacles and 15 agents it solved
 357 where PIBT solved 354; with 40 agents 336 against 319, at 200 000 expansions. The swap
 rule raised LaCAM's counts from 345 and 287 to 353 and 314, and the hindrance tie-break to
 357 and 336; together they cut the time for the 400 instances from 9.6 s to 0.04 s with 15
-agents, and from 77 s to 0.15 s with 40. Without the tie-break, LaCAM ran into searches of
+agents, and from 77 s to 0.15 s with 40. The lazy distances and the edge indices then
+brought them to 0.018 s and 0.065 s. Without the tie-break, LaCAM ran into searches of
 tens of thousands of expansions on crowded maps (room-32-32-4 with 100 agents); with it,
 the first plan takes 50 to 230 expansions on the 32x32 maps of the cross-check below.
 
@@ -742,6 +753,11 @@ refinements of `lacam/star.rs`.
   link to it, and Dijkstra from the current node over the links lowers `g` and rewires
   parents. A node whose `g` drops is pushed again if a plan is known and `g + h` is below
   the plan's cost. The known node itself is pushed again unless it cannot improve the plan.
+  Each link keeps the loss of its step, so rewiring does not count the agents again.
+- **Links both ways.** If every edge of the graph has its reverse (checked once per run),
+  a new node is also linked back to its parent, as in the reference code: the reverse of
+  a joint step is then a step without vertex or swap conflict, at the same loss. This
+  gives the rewiring more ways. On a directed graph the links stay one-way.
 - **Goal and pruning.** The first goal configuration becomes the plan; the search goes on.
   A node with `g + h` at or above the plan's cost is dropped, as is the goal node itself.
   Rewiring lowers the plan's cost when it finds a cheaper way to the goal configuration.
@@ -767,8 +783,10 @@ in the cross-check, the solver fuzz target and the benchmark.
 On 400 random 10x10 grids with 15% obstacles, both at 20 000 expansions: with 4 agents
 LaCAM* proved 344 plans optimal and returned 37 as `Feasible`; it found a cheaper plan
 than LaCAM in 110 of 381 and lowered the total sum of costs from 11 203 to 10 846. With 8
-agents it proved 59 and improved 73 of 369 (23 216 to 22 987), with 15 agents it proved
-none and improved 34 of 357 (48 003 to 47 823). The 400 runs took 0.6 s, 6.8 s and 17 s.
+agents it proved 59 and improved 74 of 369 (23 216 to 22 985), with 15 agents it proved
+none and improved 34 of 357 (48 003 to 47 823). The 400 runs took 0.35 s, 3.3 s and 9.9 s
+(0.6 s, 6.8 s and 17 s before the lazy distances, the cached link losses and the low-level
+list).
 LaCAM's first plans are cheaper since the hindrance tie-break, which leaves less to
 improve.
 A known successor is linked once, and the rewiring runs only when the link is a cheaper
@@ -785,40 +803,53 @@ at a wall-clock budget of 1 s per run (release profile, shared machine). The har
 outside the repository: it would add mapf-rs and the maps as test inputs. Both crates
 report the sum of costs the same way; mapf-rs also reports the sum of loss, and ours is
 computed the same way from the paths. Costs below are the totals over the five scenarios,
-as sum of loss. Every plan of mapf-rs passed its own
-validator.
+as sum of loss. First-plan times are the mean over the five scenarios of the best of ten
+runs, on a quiet machine; instructions (user space, `perf stat`) are per run and do not
+depend on the load. Every plan of mapf-rs passed its own validator.
 
-| map | agents | solved (ours / mapf-rs) | LaCAM first plan, ms (ours / mapf-rs) | LaCAM loss (ours / mapf-rs) | LaCAM* loss at 1 s (ours / mapf-rs) |
-| --- | --- | --- | --- | --- | --- |
-| empty-32-32 | 10 | 5+5 / 5+5 | 0.2 / 0.2 | 1071 / 1067 | 1069 / 1065 |
-| empty-32-32 | 50 | 5+5 / 5+5 | 0.9 / 0.6 | 5559 / 5667 | 5558 / 5659 |
-| empty-32-32 | 100 | 5+5 / 5+5 | 1.9 / 1.2 | 11577 / 11748 | 11575 / 11746 |
-| random-32-32-10 | 10 | 5+5 / 5+5 | 0.2 / 1.1 | 1096 / 1114 | 1093 / 1094 |
-| random-32-32-10 | 50 | 5+5 / 5+5 | 1.1 / 0.7 | 5888 / 6003 | 5884 / 5979 |
-| random-32-32-10 | 100 | 5+5 / 5+5 | 2.2 / 1.4 | 12834 / 13059 | 12834 / 13049 |
-| random-32-32-20 | 10 | 5+5 / 5+5 | 0.2 / 0.2 | 1065 / 1087 | 1064 / 1074 |
-| random-32-32-20 | 50 | 5+5 / 5+5 | 1.1 / 0.7 | 5930 / 6097 | 5930 / 6091 |
-| random-32-32-20 | 100 | 5+5 / 5+5 | 2.3 / 1.4 | 13037 / 13512 | 13029 / 13496 |
-| room-32-32-4 | 10 | 5+5 / 5+5 | 0.3 / 0.2 | 1487 / 1500 | 1487 / 1499 |
-| room-32-32-4 | 50 | 5+5 / 5+5 | 1.1 / 0.7 | 7626 / 7899 | 7626 / 7893 |
-| room-32-32-4 | 100 | 5+5 / 5+5 | 2.6 / 1.6 | 17869 / 18276 | 17869 / 18270 |
-| maze-32-32-2 | 10 | 5+5 / 5+5 | 0.3 / 0.2 | 2503 / 2522 | 2503 / 2520 |
-| maze-32-32-2 | 50 | 5+5 / 5+5 | 2.9 / 1.9 | 15920 / 16198 | 15918 / 16188 |
-| maze-32-32-2 | 100 | 5+5 / 5+5 | 35.1 / 17.5 | 35900 / 36525 | 35900 / 36525 |
-| warehouse-10-20-10-2-1 | 10 | 5+5 / 5+5 | 8.2 / 2.6 | 3218 / 3210 | 3216 / 3208 |
-| warehouse-10-20-10-2-1 | 50 | 5+5 / 5+5 | 11.3 / 12.4 | 22605 / 22796 | 22605 / 22796 |
-| warehouse-10-20-10-2-1 | 100 | 5+5 / 5+5 | 53.9 / 23.7 | 48637 / 48877 | 48635 / 48873 |
+| map | agents | solved (ours / mapf-rs) | LaCAM first plan, ms (ours / mapf-rs) | LaCAM first plan, M instructions (ours / mapf-rs) | LaCAM loss (ours / mapf-rs) | LaCAM* loss at 1 s (ours / mapf-rs) |
+| --- | --- | --- | --- | --- | --- | --- |
+| empty-32-32 | 10 | 5+5 / 5+5 | 0.09 / 0.09 | 1.37 / 1.36 | 1071 / 1067 | 1069 / 1065 |
+| empty-32-32 | 50 | 5+5 / 5+5 | 0.42 / 0.46 | 6.36 / 6.51 | 5559 / 5667 | 5558 / 5659 |
+| empty-32-32 | 100 | 5+5 / 5+5 | 0.90 / 1.00 | 13.06 / 13.68 | 11577 / 11748 | 11575 / 11746 |
+| random-32-32-10 | 10 | 5+5 / 5+5 | 0.10 / 0.11 | 1.31 / 1.32 | 1096 / 1114 | 1093 / 1094 |
+| random-32-32-10 | 50 | 5+5 / 5+5 | 0.51 / 0.58 | 6.01 / 6.12 | 5888 / 6003 | 5883 / 5979 |
+| random-32-32-10 | 100 | 5+5 / 5+5 | 1.08 / 1.25 | 12.51 / 13.06 | 12834 / 13059 | 12834 / 13049 |
+| random-32-32-20 | 10 | 5+5 / 5+5 | 0.09 / 0.10 | 1.08 / 1.12 | 1065 / 1087 | 1064 / 1074 |
+| random-32-32-20 | 50 | 5+5 / 5+5 | 0.49 / 0.55 | 5.19 / 5.41 | 5930 / 6097 | 5930 / 6091 |
+| random-32-32-20 | 100 | 5+5 / 5+5 | 1.07 / 1.24 | 11.01 / 11.73 | 13037 / 13512 | 13029 / 13496 |
+| room-32-32-4 | 10 | 5+5 / 5+5 | 0.09 / 0.11 | 1.14 / 1.22 | 1487 / 1500 | 1487 / 1499 |
+| room-32-32-4 | 50 | 5+5 / 5+5 | 0.50 / 0.58 | 5.31 / 5.76 | 7626 / 7899 | 7625 / 7893 |
+| room-32-32-4 | 100 | 5+5 / 5+5 | 1.17 / 1.39 | 12.30 / 13.84 | 17869 / 18276 | 17869 / 18270 |
+| maze-32-32-2 | 10 | 5+5 / 5+5 | 0.13 / 0.15 | 1.78 / 2.10 | 2503 / 2522 | 2503 / 2520 |
+| maze-32-32-2 | 50 | 5+5 / 5+5 | 0.76 / 0.93 | 10.31 / 11.74 | 15920 / 16198 | 15918 / 16188 |
+| maze-32-32-2 | 100 | 5+5 / 5+5 | 1.79 / 2.16 | 22.97 / 26.40 | 35900 / 36525 | 35900 / 36525 |
+| warehouse-10-20-10-2-1 | 10 | 5+5 / 5+5 | 0.73 / 0.43 | 5.47 / 4.87 | 3218 / 3210 | 3216 / 3208 |
+| warehouse-10-20-10-2-1 | 50 | 5+5 / 5+5 | 3.00 / 2.73 | 25.54 / 24.62 | 22605 / 22796 | 22605 / 22794 |
+| warehouse-10-20-10-2-1 | 100 | 5+5 / 5+5 | 4.31 / 4.63 | 52.92 / 51.31 | 48637 / 48877 | 48635 / 48873 |
 
 - **Completeness.** Both solve every instance, with LaCAM and with LaCAM*.
-- **Speed.** mapf-rs finds the first plan up to about three times faster; its distance tables are
-  built lazily, ours in full up front, which shows on the larger warehouse map. Before the
-  hindrance tie-break and the shared in-neighbour index (#43), ours was 2 to 70 times
+- **Speed.** Our first plan takes less time than mapf-rs's on 15 of the 18 rows, up to
+  18% less (maze-32-32-2), and about 87 ms against 93 ms over all 90 runs; empty-32-32
+  with 10 agents is level (0.088 against 0.092 ms, within the noise). In instructions,
+  which do not depend on the load, ours needs fewer on 14 rows and as many on one. Wall
+  clock does: on a busy machine one pass took 109 ms against 107 ms. Only the warehouse
+  map is behind: in time with 10 and 50 agents, in instructions (by 3 to 12%) with all
+  three. On its 10 000 cells, copying the edges into the two
+  indices costs more than the search for a few agents. Before #43, ours was 2 to 70 times
   slower: room-32-32-4 with 100 agents took 108 ms against 1.6 ms, with two of its five
-  scenarios needing about 20 000 expansions.
+  scenarios needing about 20 000 expansions. After #43 it was up to three times slower,
+  mostly because it computed every distance table in full; the lazy distances, the edge
+  indices and fewer allocations per decision closed that (#44).
 - **Quality.** Ours has the cheaper first plan on 16 of the 18 rows, by up to 4%. Before
   #43, mapf-rs was up to 12% cheaper on the room and maze maps. Both improve little in
-  1 s at 50 and 100 agents; mapf-rs links each successor both ways, which gives its
-  rewiring more edges (#44).
+  1 s at 50 and 100 agents. The links both ways changed our losses at 1 s by at most 1
+  per row, which is not measurable here. With 10 agents mapf-rs improves
+  more (by up to 1.8%), which its random restarts and tie-breaks may explain; ours still
+  ends cheaper on 16 of the 18 rows.
+- **Budget.** A 1 s LaCAM* run of ours ends after at most 1.08 s, of mapf-rs after at most
+  1.03 s. The budget stops the search in time; the rest is freeing it. Before #44 ours
+  ended after up to 1.44 s.
 - **Optimality.** With 2, 3, 5 and 10 agents (120 runs), `lacam_star` proved its plan
   optimal 98 times, often within milliseconds; mapf-rs found no plan with a lower sum of
   loss on any of them.
