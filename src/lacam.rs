@@ -155,7 +155,7 @@ fn search<G: Graph>(
         generator: Generator::new(&graph, &distances, instance.agents().len()),
         fixed: Vec::new(),
         optimize,
-        two_way: optimize && graph.is_symmetric(),
+        two_way: optimize && (graph.is_undirected() || graph.is_symmetric()),
         nodes: Vec::new(),
         seen: BTreeMap::new(),
         goal: None,

@@ -206,4 +206,8 @@ impl Graph for Grid {
             visit(vertex + self.width);
         }
     }
+
+    fn is_undirected(&self) -> bool {
+        true
+    }
 }

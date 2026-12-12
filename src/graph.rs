@@ -24,6 +24,16 @@ pub trait Graph {
     ///
     /// `vertex` is always below [`Graph::vertex_count`].
     fn neighbors(&self, vertex: Vertex, emit: impl FnMut(Vertex));
+
+    /// Returns `true` only if every edge has its reverse, so that the in-neighbours of a
+    /// vertex are its out-neighbours. Solvers then skip building an in-neighbour index, and
+    /// `LaCAM*` links its nodes both ways without checking the edges.
+    ///
+    /// The default is `false`, which is always safe. Return `true` only for a graph that is
+    /// undirected by construction, such as [`Grid`]: a wrong `true` gives wrong distances.
+    fn is_undirected(&self) -> bool {
+        false
+    }
 }
 
 /// The direction an agent faces on an [`OrientedGraph`], below
@@ -101,6 +111,10 @@ impl<G: Graph + ?Sized> Graph for &G {
     fn neighbors(&self, vertex: Vertex, emit: impl FnMut(Vertex)) {
         (**self).neighbors(vertex, emit);
     }
+
+    fn is_undirected(&self) -> bool {
+        (**self).is_undirected()
+    }
 }
 
 impl Graph for AdjacencyList {
@@ -135,6 +149,8 @@ pub(crate) struct Successors {
     offsets: Vec<usize>,
     /// The out-neighbours of all vertices, those of vertex 0 first.
     targets: Vec<Vertex>,
+    /// [`Graph::is_undirected`] of the graph the index was built from.
+    undirected: bool,
 }
 
 impl Successors {
@@ -149,7 +165,11 @@ impl Successors {
             offsets.push(targets.len());
         }
 
-        Self { offsets, targets }
+        Self {
+            offsets,
+            targets,
+            undirected: graph.is_undirected(),
+        }
     }
 
     /// The out-neighbours of `vertex`, in the order of [`Graph::neighbors`].
@@ -175,6 +195,10 @@ impl Graph for Successors {
             emit(next);
         }
     }
+
+    fn is_undirected(&self) -> bool {
+        self.undirected
+    }
 }
 
 /// The in-neighbours of every vertex, in compressed form: one list of all of them, grouped
@@ -189,10 +213,11 @@ pub(crate) struct Predecessors {
 }
 
 impl Predecessors {
-    /// The in-neighbours of every vertex of `graph`. Costs `O(V + E)` time and memory.
+    /// The in-neighbours of every vertex of `graph`, each list ascending. Costs `O(V + E)`
+    /// time and memory.
     ///
-    /// Lists every edge of `graph` twice. To reverse a [`Successors`] index, pass it as
-    /// `graph`: that is the cheapest graph to list.
+    /// Lists every edge of `graph` twice. To reverse a [`Successors`] index, use
+    /// [`Predecessors::reverse`].
     pub(crate) fn new<G: Graph + ?Sized>(graph: &G) -> Self {
         let count = graph.vertex_count();
         let mut offsets = vec![0; count + 1];
@@ -211,6 +236,24 @@ impl Predecessors {
                 sources[next[to]] = from;
                 next[to] += 1;
             });
+        }
+
+        Self { offsets, sources }
+    }
+
+    /// The in-neighbours of every vertex of the graph `graph` indexes, as [`Self::new`]
+    /// gives them. On an undirected graph ([`Graph::is_undirected`]) they are the
+    /// out-neighbours: a copy and one short sort per vertex replace the scattered writes of
+    /// the transpose.
+    pub(crate) fn reverse(graph: &Successors) -> Self {
+        if !graph.is_undirected() {
+            return Self::new(graph);
+        }
+
+        let offsets = graph.offsets.clone();
+        let mut sources = graph.targets.clone();
+        for window in offsets.windows(2) {
+            sources[window[0]..window[1]].sort_unstable();
         }
 
         Self { offsets, sources }
@@ -262,5 +305,20 @@ mod tests {
         assert!(Successors::new(&Grid::parse(&["..", ".@"])).is_symmetric());
         assert!(Successors::new(&AdjacencyList::undirected(3, &edges)).is_symmetric());
         assert!(!Successors::new(&AdjacencyList::directed(3, &edges)).is_symmetric());
+    }
+
+    /// On a grid, which reports itself undirected, the in-neighbour index made by copying
+    /// the out-neighbours is the same as the one made by transposing them.
+    #[test]
+    fn reversing_an_undirected_graph_matches_the_transpose() {
+        let grid = Grid::parse(&["....", ".@@.", "...@"]);
+        let successors = Successors::new(&grid);
+        let copied = Predecessors::reverse(&successors);
+        let transposed = Predecessors::new(&grid);
+
+        assert!(grid.is_undirected() && successors.is_undirected());
+        assert!(!AdjacencyList::undirected(2, &[(0, 1)]).is_undirected());
+        assert_eq!(copied.offsets, transposed.offsets);
+        assert_eq!(copied.sources, transposed.sources);
     }
 }
