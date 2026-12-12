@@ -177,8 +177,8 @@ pub fn lacam_star_with<G: Graph>(
     search(instance, true, config.seed, budget)
 }
 
-/// Once `LaCAM*` has a plan, each expansion is replaced by a restart from the start
-/// configuration with a chance of one in this many. Restarts once in 100 to 300 expansions
+/// Once `LaCAM*` has a plan, each expansion except at the start node is replaced by a
+/// restart from the start configuration with a chance of one in this many. Restarts once in 100 to 300 expansions
 /// gave the cheapest plans at 1 s on the 32x32 benchmark maps, and a fixed period did worse
 /// than random ones.
 const RESTART_ONE_IN: usize = 100;
@@ -340,15 +340,15 @@ impl<G: Graph> Search<'_, G> {
                 continue;
             }
 
-            if self.restarts_now(id) {
-                stack.push(0);
-                continue;
-            }
-
             if budget.exhausted(&self.stats) {
                 return self.goal.map_or(Outcome::LimitReached, |goal| {
                     Outcome::Feasible(Solution::new(self.paths_to(goal)))
                 });
+            }
+
+            if self.restarts_now(id) {
+                stack.push(0);
+                continue;
             }
 
             let low = self.nodes[id].next;

@@ -772,8 +772,8 @@ refinements of `lacam/star.rs`.
   without one `Unsolvable`. The budget stops the search with `Feasible` (the best plan so
   far, a new `Outcome` variant) or, before any plan, `LimitReached`. `Outcome` is
   `#[non_exhaustive]` now, so later anytime solvers need no breaking change.
-- **Restarts.** Once a plan is known, each expansion is replaced by a restart from the
-  start node with a chance of one in 100 (`RESTART_ONE_IN`), as `LaCAM3` does: the
+- **Restarts.** Once a plan is known, each expansion except at the start node is
+  replaced by a restart from the start node with a chance of one in 100 (`RESTART_ONE_IN`), as `LaCAM3` does: the
   depth-first search otherwise stays deep in one region that no longer improves the plan.
   The chance comes from a seeded generator: `lacam_star` uses seed 0, `lacam_star_with`
   takes a `LacamStarConfig`. At 1 s on the 32x32 maps, restarts once in 100 to 300
