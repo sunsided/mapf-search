@@ -115,6 +115,7 @@ test("wrong arguments throw an Error that names the problem", () => {
     [() => mapf.cbs({ ...walk, graph: { type: "grid", rows: [".#"] } }), /unknown cell '#'/],
     [() => mapf.cbs({ ...walk, graph: edges([[0, 2]]) }), /outside 0\.\.2/],
     [() => mapf.cbs({ ...walk, graph: edges([[1, 1]]) }), /self-loop/],
+    [() => mapf.cbs({ ...walk, graph: oriented([]) }), /at least one heading/],
     [() => mapf.cbs({ ...walk, graph: oriented([[], []]) }), /cannot reach every heading/],
     [() => mapf.cbs({ ...walk, graph: oriented([[7], [0]]) }), /heading 7 outside/],
     [() => mapf.cbs({ ...walk, graph: oriented([[0]]) }), /forward\[0\] has 2 headings/],

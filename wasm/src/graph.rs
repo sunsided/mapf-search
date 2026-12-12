@@ -157,6 +157,10 @@ fn oriented(
     turns: Vec<Vec<Heading>>,
 ) -> Result<Oriented, String> {
     let headings = turns.len();
+    if headings == 0 {
+        return Err("turns needs at least one heading".to_owned());
+    }
+
     for (vertex, row) in forward.iter().enumerate() {
         if row.len() != headings {
             return Err(format!(
