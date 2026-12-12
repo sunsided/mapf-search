@@ -1,0 +1,48 @@
+{
+  "name": "@sunsided/mapf-search",
+  "version": "0.0.0",
+  "description": "Multi-agent pathfinding on grids and graphs (CBS, ECBS, PBS, PIBT, LaCAM*, M*, MAPF-LNS2 and more), in WebAssembly",
+  "keywords": [
+    "mapf",
+    "multi-agent",
+    "pathfinding",
+    "cbs",
+    "lacam",
+    "wasm"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "author": "Markus Mayer",
+  "homepage": "https://github.com/sunsided/mapf-search/tree/main/wasm#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sunsided/mapf-search.git",
+    "directory": "wasm"
+  },
+  "bugs": "https://github.com/sunsided/mapf-search/issues",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": [
+    "./index.js",
+    "./pkg/*.js"
+  ],
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "types": "./index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "pkg/mapf_search_wasm.js",
+    "pkg/module.js",
+    "LICENSE-APACHE",
+    "LICENSE-MIT"
+  ],
+  "devDependencies": {
+    "typescript": "^5.9.0"
+  }
+}

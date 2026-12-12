@@ -145,6 +145,12 @@ assert_eq!(solution.sum_of_costs, 7);
 The crate is `no_std` and needs only `alloc`. The feature `multi-objective` adds MO-CBS
 over `multiobjective-search`; the feature `parallel` adds `cbs_id_par` and needs `std`.
 
+### JavaScript and TypeScript
+
+The directory [`wasm`](https://github.com/sunsided/mapf-search/tree/main/wasm#readme) has
+bindings for browsers and Node: every solver, compiled to WebAssembly, with TypeScript
+declarations.
+
 ## MSRV
 
 Rust 1.86 (`rust-version` in `Cargo.toml`), for every feature. The MSRV is a signal, not a
