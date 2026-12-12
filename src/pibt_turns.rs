@@ -16,7 +16,7 @@
 //!   ones turn and the others wait (the paper's Definition 1 and Proposition 2). It cannot
 //!   close on a later agent of the chain: each of those stands on the vertex its pusher
 //!   has claimed.
-//! - **Swaps** (`swap`): in a corridor where two agents must pass each other, the pusher
+//! - **Swaps** (the swap rule `pibt` shares): in a corridor where two agents must pass each other, the pusher
 //!   reverses its preferences and pulls the other agent into its vertex.
 //! - **The k-push escape trigger.** An agent pushed by the same agent `k = 2` times shuffles
 //!   its preferences the next time, which breaks livelocks of repeated pushing.
@@ -26,7 +26,6 @@
 //! The run ends at the first step at which every agent stands at its goal, facing any way.
 
 mod costs;
-mod swap;
 
 use alloc::collections::BTreeMap;
 use alloc::vec;
@@ -38,6 +37,7 @@ use self::costs::Costs;
 use crate::graph::{Heading, OrientedGraph, Vertex};
 use crate::instance::{AgentId, Instance};
 use crate::path::Path;
+use crate::pibt::swap::SwapRule;
 use crate::pibt::{Priorities, all_at_goals};
 use crate::random::Random;
 use crate::solution::{MapfResult, Outcome, Solution};
@@ -487,6 +487,35 @@ impl<'a, G: OrientedGraph> Run<'a, G> {
             let vertex = candidates.remove(index);
             candidates.insert(0, vertex);
         }
+    }
+}
+
+impl<G: OrientedGraph> SwapRule for Run<'_, G> {
+    type Graph = G;
+
+    fn graph(&self) -> &G {
+        self.instance.graph()
+    }
+
+    fn occupant(&self, vertex: Vertex) -> Option<AgentId> {
+        self.occupant[vertex]
+    }
+
+    fn position(&self, agent: AgentId) -> Vertex {
+        self.here[agent]
+    }
+
+    fn undecided(&self, agent: AgentId) -> bool {
+        self.claim[agent].is_none() && self.decided[agent].is_none()
+    }
+
+    fn is_goal(&self, agent: AgentId, vertex: Vertex) -> bool {
+        self.instance.agents()[agent].goal == vertex
+    }
+
+    /// The heading-free distance of the turn-aware cost tables.
+    fn least(&self, agent: AgentId, vertex: Vertex) -> u32 {
+        self.costs.least(agent, vertex).unwrap_or(u32::MAX)
     }
 }
 

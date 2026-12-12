@@ -239,12 +239,10 @@ fn check_solvers<G: Graph + Clone>(graph: &G, agents: &[Agent], solvers: Vec<Sol
 ///     3
 /// ```
 ///
-/// Every solver but PIBT, CA*, ADPP and rendezvous planning: the graph has no cycle, so
-/// PIBT pushes the agent at the goal to a dead end and back forever
-/// (`pibt::tests::can_livelock_off_a_cycle`), the fixed-priority planners CA* and ADPP let
-/// agent 0 hold its goal for good (`cooperative::tests`, `adpp::tests`), and rendezvous
-/// planning takes only epochs that bring the team closer to its goals, which stepping off
-/// one does not.
+/// Every solver but CA*, ADPP and rendezvous planning: the fixed-priority planners CA* and
+/// ADPP let agent 0 hold its goal for good (`cooperative::tests`, `adpp::tests`), and
+/// rendezvous planning takes only epochs that bring the team closer to its goals, which
+/// stepping off one does not. PIBT passes through the swap rule.
 #[test]
 fn every_solver_steps_off_a_goal() {
     let graph = AdjacencyList::undirected(4, &[(0, 1), (1, 2), (1, 3)]);
@@ -254,7 +252,7 @@ fn every_solver_steps_off_a_goal() {
         .filter(|solver| {
             !matches!(
                 solver,
-                Solver::Pibt(_) | Solver::CaStar(_) | Solver::Adpp(_) | Solver::Rendezvous(_)
+                Solver::CaStar(_) | Solver::Adpp(_) | Solver::Rendezvous(_)
             )
         })
         .collect();

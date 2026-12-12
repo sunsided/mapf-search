@@ -614,13 +614,21 @@ which every agent stands at its goal. No objective, no quality guarantee, not co
   the next one, and, if an unplanned agent stands there, lets it inherit and plan first.
   If that agent is stuck, it tries its next candidate; with none left it stays and reports
   stuck to its own pusher.
+- **Swap rule** (`pibt/swap.rs`, shared with PIBT*_T). The PIBT+/LaCAM rule of the
+  reference code: if pushing the occupant of the agent's best candidate would only drive
+  it down a corridor while the two want to cross, and the agent has room to back off, the
+  agent tries its candidates in reverse; when it takes the first of them, it pulls the
+  other agent into the vertex it leaves. A neighbour behind the agent that wants through
+  (the clear operation) is judged the same way. An agent that already has a move (a
+  `LaCAM` fixed move included) is never pulled.
 - **Completeness.** The paper proves that on graphs where every pair of adjacent vertices
   lies on a simple cycle (biconnected ones, for example) every agent reaches its goal at
   some step; it does not prove that all stand at their goals at once. Off such graphs PIBT
-  can push in circles: in a corridor with a side pocket an agent at its goal is pushed to
-  the dead end and back forever. That case is a unit test, and the hand-made
-  `every_solver_steps_off_a_goal` case skips PIBT for it. `Unsolvable` only means an agent
-  cannot reach its goal even alone.
+  can push in circles: when two neighbours in a corridor with a side pocket swap places,
+  the swap rule sends one into the pocket, which then pushes the other back to the end of
+  the corridor, forever. That case is a unit test. (An agent at its goal in the corridor,
+  which another one must pass, was such a case before the swap rule.) `Unsolvable` only
+  means an agent cannot reach its goal even alone.
 - **Budget.** Asked before every time step; `Stats::expanded` counts steps and
   `Stats::generated` per-agent decisions.
 
@@ -634,16 +642,19 @@ which every agent stands at its goal. No objective, no quality guarantee, not co
 | Priority inheritance to an unplanned occupant, backtracking on failure | the same | same |
 | Iterative (lifelong) MAPF and MAPD | one-shot only: stop when all agents stand at their goals | narrower |
 | Random tie-breaks in later versions (as in LaCAM) | deterministic | our choice |
+| Swap rule of PIBT+ and LaCAM2 (later versions) | the same, deterministic | same |
 
 ### Tests and measurements
 
 Unit tests: a crowded 5x5 grid with twelve agents, an agent pushed off its goal on a
-cycle, the livelock in a corridor with a pocket, the corridor swap stopping at the budget,
+cycle, the swap through a pocket, the livelock of two neighbours in a corridor with a pocket, the corridor swap stopping at the budget,
 and trivial instances. PIBT is one of the shared test solvers (oracle property test,
 cross-check, the other hand-made cases) with no guarantee and at most 500 steps in the
 tests, and it runs in the solver fuzz target. On the benchmark's eight-agent instance it
-takes about 58 µs (bench profile, shared machine) for 26 steps, with sum of costs 123
-against the optimum 92.
+takes about 43 µs (release profile, shared machine) for 22 steps, with sum of costs 120
+against the optimum 92; without the swap rule it took 26 steps, sum of costs 122. On 400
+random 10x10 grids with 15% obstacles, the swap rule raised the instances PIBT solves within
+500 steps from 263 to 289 with 15 agents, and from 34 to 76 with 40.
 
 ## LaCAM (Okumura 2023)
 
@@ -680,9 +691,9 @@ No objective, no quality guarantee, but complete.
 - **Budget.** Asked before every low-level expansion; `Stats::expanded` counts those
   (calls of the generator) and `Stats::generated` the distinct configurations, the start
   included. Memory grows with the configurations seen.
-- **No swap rule.** PIBT here has no PIBT+/LaCAM2 swap rule (only PIBT*_T has one); LaCAM
-  does not need it for completeness. It would make PIBT, and so LaCAM, faster on narrow
-  corridors.
+- **Swap rule.** The generator applies PIBT's swap rule. It never pulls an agent with a
+  fixed move, so the low level still fixes every move of every agent, and LaCAM stays
+  complete.
 
 ### Tests and measurements
 
@@ -692,9 +703,11 @@ LaCAM is one of the shared test solvers as a complete solver without a quality g
 the oracle property (also with 5 000 cases once) checks that it never claims `Unsolvable`
 on a solvable instance, and it runs in the cross-check and the solver fuzz target. On the
 benchmark's eight-agent instance its first low-level node at each configuration is plain
-PIBT, so it takes PIBT's 26 steps (26 expansions, sum of costs 122) in about 52 µs
-against PIBT's 38 µs. On 400 random 10x10 grids with 15% obstacles and 15 agents it solved
-343 where PIBT solved 258; with 40 agents 279 against 28, at 200 000 expansions.
+PIBT, so it takes PIBT's 22 steps (22 expansions, sum of costs 120) in about 59 µs
+against PIBT's 43 µs. On 400 random 10x10 grids with 15% obstacles and 15 agents it solved
+353 where PIBT solved 289; with 40 agents 314 against 76, at 200 000 expansions. The swap
+rule raised LaCAM's counts from 345 and 287 and cut the time for the 400 instances from
+9.6 s to 3.2 s with 15 agents, and from 77 s to 37 s with 40.
 
 ## PIBT*_T (Tao, Yu and Hu 2026)
 
@@ -723,7 +736,7 @@ conflicts and costs are checked as for any plan) and each agent's heading per st
   agent that started the chain closes a cycle: all its agents move at once if each faces
   its request, else the misaligned turn and the others wait. A cycle cannot close on a
   later agent of the chain, since each stands on a vertex its pusher has claimed.
-- **Swaps** (`pibt_turns/swap.rs`): the PIBT+/LaCAM rule on heading-free distances (the
+- **Swaps** (`pibt/swap.rs`, shared with PIBT): the PIBT+/LaCAM rule on heading-free distances (the
   least over headings), as in the reference code: required if pushing only drives the
   other agent down a corridor the pusher is heading along and the two want to cross,
   possible if, with the roles reversed, the pusher can back off down its corridor to room

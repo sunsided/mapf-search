@@ -7,7 +7,9 @@
 //! nobody occupies. If the vertex it wants is occupied by an agent not yet planned, that
 //! agent inherits the priority and must move out of the way first, which may push further
 //! agents; when it cannot, it reports back (*backtracking*) and the pusher tries its next
-//! vertex. The run ends at the first step where every agent stands at its goal.
+//! vertex. In a corridor where two agents must pass each other, the swap rule of PIBT+ and
+//! `LaCAM` applies instead: the pusher backs off and pulls the other agent into its vertex
+//! ([`swap`]). The run ends at the first step where every agent stands at its goal.
 //!
 //! ```mermaid
 //! flowchart TD
@@ -24,6 +26,7 @@
 //! ```
 
 pub(crate) mod generator;
+pub(crate) mod swap;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -274,18 +277,32 @@ mod tests {
         assert!(result.solution().is_some_and(|s| s.paths[0].len() > 1));
     }
 
-    /// Off a cycle PIBT can push in circles: in a corridor with a side pocket, an agent at
-    /// its goal is pushed to the dead end, and the higher-priority agent keeps pushing it
-    /// back there. This is the incompleteness the docs describe.
+    /// Off a cycle PIBT can push in circles: two neighbours in a corridor with a side pocket
+    /// swap places. The swap rule sends one agent into the pocket and pulls the other one
+    /// to its goal, but from the pocket the first agent pushes it back to the end of the
+    /// corridor, and the cycle starts again. This is the incompleteness the docs describe.
     #[test]
     fn can_livelock_off_a_cycle() {
+        let grid = Grid::parse(&["...", "@.@"]);
+        let agents = vec![Agent { start: 0, goal: 1 }, Agent { start: 1, goal: 0 }];
+        let instance = Instance::new(grid, agents).expect("valid");
+
+        let result = pibt(&instance, Limits::expansions(100));
+
+        assert_eq!(result.outcome, Outcome::LimitReached);
+    }
+
+    /// In a corridor with a side pocket an agent at its goal blocks another one. Without the
+    /// swap rule PIBT pushes it to the dead end and back forever; with it, the two pass.
+    #[test]
+    fn swaps_through_a_pocket() {
         let grid = Grid::parse(&["...", "@.@"]);
         let agents = vec![Agent { start: 1, goal: 1 }, Agent { start: 0, goal: 2 }];
         let instance = Instance::new(grid, agents).expect("valid");
 
         let result = pibt(&instance, Limits::expansions(100));
 
-        assert_eq!(result.outcome, Outcome::LimitReached);
+        assert_solved(&instance, &result);
     }
 
     /// The corridor swap is unsolvable; PIBT stops at its budget.
