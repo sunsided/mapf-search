@@ -19,8 +19,8 @@ use mapf_search::OrientedGraph as _;
 use mapf_search::{
     AdppConfig, Agent, CbsConfig, Grid, Heading, Instance, Limits, Lns2Config, MapfResult,
     Objective, TaskAgent, TaskInstance, UaInstance, Weight, WhcaConfig, adpp, ca_star, cbs, cbs_id,
-    cbs_ta, ecbs, epea, first_conflict, focbs, icts, lns2, mstar, pbs, pbs_lazy, pibt, pibt_turns,
-    position_at, rendezvous, whca_star,
+    cbs_ta, ecbs, epea, first_conflict, focbs, icts, lacam, lns2, mstar, pbs, pbs_lazy, pibt,
+    pibt_turns, position_at, rendezvous, whca_star,
 };
 
 /// The most columns and rows a fuzzed grid has.
@@ -260,6 +260,7 @@ fuzz_target!(|data: &[u8]| {
     };
     assert_valid(&instance, &lns2(&instance, config, budget()), "lns2");
     assert_valid(&instance, &pibt(&instance, budget()), "pibt");
+    assert_valid(&instance, &lacam(&instance, budget()), "lacam");
     assert_valid(&instance, &ca_star(&instance, budget()), "ca_star");
     let config = WhcaConfig {
         window: 1 + u32::from(data[0] % 4),
