@@ -8,7 +8,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use crate::graph::{Graph, Predecessors, Vertex};
+use crate::graph::{Graph, Predecessors, Successors, Vertex};
 use crate::instance::{Agent, AgentId};
 
 /// Marks a vertex whose distance is not known yet, or, once the search of its table is
@@ -43,12 +43,12 @@ struct Table {
 impl Distances {
     /// Empty tables for the goals of `agents` on `graph`. Costs `O(V + E)` for the
     /// in-neighbour index and `O(V)` memory per agent; the searches run later.
-    pub(crate) fn new<G: Graph>(graph: &G, agents: &[Agent]) -> Self {
+    pub(crate) fn new(graph: &Successors, agents: &[Agent]) -> Self {
         let predecessors = Predecessors::new(graph);
         let tables = agents
             .iter()
             .map(|agent| {
-                let distance = vec![Cell::new(UNKNOWN); predecessors.vertex_count()];
+                let distance = vec![Cell::new(UNKNOWN); graph.vertex_count()];
                 distance[agent.goal].set(0);
                 Table {
                     distance,
@@ -66,6 +66,7 @@ impl Distances {
     /// The distance in edges from `vertex` to the goal of `agent`; `None` if the goal is
     /// unreachable from it. Runs the agent's search until `vertex` is reached or the search
     /// is exhausted.
+    #[inline]
     pub(crate) fn get(&self, agent: AgentId, vertex: Vertex) -> Option<u32> {
         let table = &self.tables[agent];
         let known = table.distance[vertex].get();
@@ -78,6 +79,8 @@ impl Distances {
 
     /// Runs the search of `table` until it reaches `vertex`; `None` if it is exhausted
     /// first.
+    #[cold]
+    #[inline(never)]
     fn search(&self, table: &Table, vertex: Vertex) -> Option<u32> {
         let mut queue = table.queue.borrow_mut();
         while table.distance[vertex].get() == UNKNOWN {
@@ -139,7 +142,8 @@ mod tests {
     /// Asks every distance of `agents` on `graph`, from the last vertex to the first, and
     /// compares with [`distances_to`].
     fn check<G: Graph>(graph: &G, agents: &[Agent]) {
-        let lazy = Distances::new(graph, agents);
+        let successors = Successors::new(graph);
+        let lazy = Distances::new(&successors, agents);
         for (agent, goal) in agents.iter().map(|agent| agent.goal).enumerate() {
             let eager = distances_to(graph, goal);
             for vertex in (0..graph.vertex_count()).rev() {

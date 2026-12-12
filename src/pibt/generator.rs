@@ -5,7 +5,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::graph::{Graph, Vertex};
+use crate::graph::{Graph, Successors, Vertex};
 use crate::instance::AgentId;
 use crate::pibt::distances::Distances;
 use crate::pibt::swap::SwapRule;
@@ -16,9 +16,9 @@ pub(crate) type Fixed = (AgentId, Vertex);
 /// Plans one time step of PIBT for every agent. Holds scratch tables indexed by vertex,
 /// reused between steps so that a step costs no allocation of their size.
 #[derive(Debug)]
-pub(crate) struct Generator<'a, G> {
-    /// The graph the agents move on.
-    graph: &'a G,
+pub(crate) struct Generator<'a> {
+    /// The out-neighbours of every vertex of the graph the agents move on.
+    graph: &'a Successors,
     /// Distances to each agent's goal, indexed by agent.
     distances: &'a Distances,
     /// Where each agent is at the current step, indexed by agent.
@@ -44,10 +44,10 @@ pub(crate) struct Generator<'a, G> {
     nearby: Vec<(AgentId, Option<u32>)>,
 }
 
-impl<'a, G: Graph> Generator<'a, G> {
+impl<'a> Generator<'a> {
     /// A generator for `agents` agents on `graph`, which move towards the goals that
     /// `distances` (indexed by agent) measure.
-    pub(crate) fn new(graph: &'a G, distances: &'a Distances, agents: usize) -> Self {
+    pub(crate) fn new(graph: &'a Successors, distances: &'a Distances, agents: usize) -> Self {
         Self {
             graph,
             distances,
@@ -274,10 +274,10 @@ impl<'a, G: Graph> Generator<'a, G> {
     }
 }
 
-impl<G: Graph> SwapRule for Generator<'_, G> {
-    type Graph = G;
+impl SwapRule for Generator<'_> {
+    type Graph = Successors;
 
-    fn graph(&self) -> &G {
+    fn graph(&self) -> &Successors {
         self.graph
     }
 

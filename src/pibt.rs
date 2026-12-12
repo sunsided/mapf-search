@@ -34,7 +34,7 @@ use alloc::vec::Vec;
 
 use heuristic_search::{Budget, Stats};
 
-use crate::graph::{Graph, Vertex};
+use crate::graph::{Graph, Successors, Vertex};
 use crate::instance::{Agent, AgentId, Instance};
 use crate::path::{Path, trim_trailing_waits};
 use crate::pibt::distances::Distances;
@@ -75,7 +75,8 @@ use crate::solution::{MapfResult, Outcome, Solution};
 /// # Ok::<(), mapf_search::InstanceError>(())
 /// ```
 pub fn pibt<G: Graph>(instance: &Instance<G>, mut budget: impl Budget<Stats>) -> MapfResult {
-    let distances = Distances::new(instance.graph(), instance.agents());
+    let graph = Successors::new(instance.graph());
+    let distances = Distances::new(&graph, instance.agents());
     let Some(start_distance) = distances.of_starts(instance.agents()) else {
         return MapfResult {
             outcome: Outcome::Unsolvable,
@@ -85,7 +86,7 @@ pub fn pibt<G: Graph>(instance: &Instance<G>, mut budget: impl Budget<Stats>) ->
 
     let mut run = Run {
         instance,
-        generator: Generator::new(instance.graph(), &distances, instance.agents().len()),
+        generator: Generator::new(&graph, &distances, instance.agents().len()),
         here: instance.agents().iter().map(|agent| agent.start).collect(),
         priorities: Priorities::new(start_distance),
         paths: instance
@@ -108,7 +109,7 @@ struct Run<'a, G> {
     /// The instance being solved.
     instance: &'a Instance<G>,
     /// Plans each step.
-    generator: Generator<'a, G>,
+    generator: Generator<'a>,
     /// Where each agent is at the current step, indexed by agent.
     here: Vec<Vertex>,
     /// The agents' priorities.

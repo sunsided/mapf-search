@@ -42,7 +42,7 @@ use alloc::vec::Vec;
 
 use heuristic_search::{Budget, Stats};
 
-use crate::graph::{Graph, Vertex};
+use crate::graph::{Graph, Successors, Vertex};
 use crate::instance::{AgentId, Instance};
 use crate::path::{Path, trim_trailing_waits};
 use crate::pibt::distances::Distances;
@@ -140,7 +140,8 @@ fn search<G: Graph>(
     optimize: bool,
     mut budget: impl Budget<Stats>,
 ) -> MapfResult {
-    let distances = Distances::new(instance.graph(), instance.agents());
+    let graph = Successors::new(instance.graph());
+    let distances = Distances::new(&graph, instance.agents());
     let Some(start_distance) = distances.of_starts(instance.agents()) else {
         return MapfResult {
             outcome: Outcome::Unsolvable,
@@ -151,7 +152,7 @@ fn search<G: Graph>(
     let mut search = Search {
         instance,
         distances: &distances,
-        generator: Generator::new(instance.graph(), &distances, instance.agents().len()),
+        generator: Generator::new(&graph, &distances, instance.agents().len()),
         optimize,
         nodes: Vec::new(),
         seen: BTreeMap::new(),
@@ -244,7 +245,7 @@ struct Search<'a, G> {
     /// Distances to each agent's goal, indexed by agent.
     distances: &'a Distances,
     /// Generates successor configurations.
-    generator: Generator<'a, G>,
+    generator: Generator<'a>,
     /// `true` for `LaCAM*`, `false` for `LaCAM`.
     optimize: bool,
     /// Every high-level node, indexed by [`NodeId`].
