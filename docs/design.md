@@ -700,13 +700,20 @@ No objective, no quality guarantee, but complete.
   checked for the goal, then pops one low-level node, queues its children and calls the
   generator. A new configuration becomes a new node on the stack; a known one is pushed
   again (the AAAI version; LaCAM* rewires instead); a failed generation pushes nothing. A
-  node with an empty queue is popped. Configurations are keys of a `BTreeMap<Rc<[Vertex]>,
-  NodeId>` (`no_std`) that shares each configuration with its node; nodes live in a `Vec`.
+  node with an empty queue is popped. An open-addressing hash index
+  (`lacam/configs.rs`) finds the node of a configuration.
+- **Storage.** A 1 s LaCAM* run makes up to about 500 000 nodes, and to free several
+  allocations for each took up to 0.2 s after the budget ended (#52). So the
+  configurations, priorities, orders and low-level nodes of all nodes are rows in chunks
+  of about 512 items (`lacam/rows.rs`). One `Vec` for each kind was worse: it copies itself when it
+  grows, in the middle of the search, and on the warehouse map its large allocations cost
+  page faults in every run. Only the links of LaCAM* keep a `Vec` per node: as linked lists in shared
+  storage they made the search up to 2.6 times slower, because the rewiring reads them
+  all the time.
 - **Low level.** A low-level node fixes the moves of the first `depth` agents of the
-  node's order: its last move and the index of the low-level node before it, in one list
-  per high-level node. A child costs no allocation of its own, and the queue is the
-  unexpanded rest of that list. (With an `Rc` per child and more vectors per node, 1 s LaCAM*
-  runs ended after up to 1.44 s, most of it spent freeing the search.) Expanding one queues a child per move of the next agent: stay, then the
+  node's order: its last move and the index of the low-level node before it
+  (`lacam/low.rs`). The queue of a high-level node links its low-level nodes by index.
+  Expanding one queues a child per move of the next agent: stay, then the
   graph's neighbours in their order. The paper shuffles them; here the order is
   deterministic, which does not affect completeness.
 - **Completeness and outcomes.** Every node's queue eventually fixes every move of every
@@ -819,35 +826,35 @@ report the sum of costs the same way; mapf-rs also reports the sum of loss, and 
 computed the same way from the paths. Costs below are the totals over the five scenarios,
 as sum of loss. First-plan times are the mean over the five scenarios of the best of 20
 runs, on a quiet machine, with one process per map: run after the other maps in one
-process, the warehouse map was up to 80% slower for ours (the allocator's state, not the
-search). Instructions (user space, `perf stat`) are per run and do not depend on the load. Every plan of mapf-rs passed its own validator.
+process, the warehouse map with 10 agents took ours 0.64 ms against 0.42 ms, which depends
+on the state of the allocator, not on the search. Instructions (user space, `perf stat`) are per run and do not depend on the load. Every plan of mapf-rs passed its own validator.
 
 | map | agents | solved (ours / mapf-rs) | LaCAM first plan, ms (ours / mapf-rs) | LaCAM first plan, M instructions (ours / mapf-rs) | LaCAM loss (ours / mapf-rs) | LaCAM* loss at 1 s (ours / mapf-rs) |
 | --- | --- | --- | --- | --- | --- | --- |
-| empty-32-32 | 10 | 5+5 / 5+5 | 0.082 / 0.090 | 1.30 / 1.36 | 1071 / 1067 | 1068 / 1065 |
-| empty-32-32 | 50 | 5+5 / 5+5 | 0.402 / 0.444 | 6.29 / 6.51 | 5559 / 5667 | 5549 / 5659 |
-| empty-32-32 | 100 | 5+5 / 5+5 | 0.878 / 0.978 | 12.99 / 13.68 | 11577 / 11748 | 11533 / 11746 |
-| random-32-32-10 | 10 | 5+5 / 5+5 | 0.088 / 0.096 | 1.24 / 1.32 | 1096 / 1114 | 1094 / 1094 |
-| random-32-32-10 | 50 | 5+5 / 5+5 | 0.486 / 0.540 | 5.95 / 6.12 | 5888 / 6003 | 5862 / 5979 |
-| random-32-32-10 | 100 | 5+5 / 5+5 | 1.068 / 1.184 | 12.44 / 13.06 | 12834 / 13059 | 12772 / 13049 |
-| random-32-32-20 | 10 | 5+5 / 5+5 | 0.072 / 0.080 | 1.03 / 1.12 | 1065 / 1087 | 1064 / 1074 |
-| random-32-32-20 | 50 | 5+5 / 5+5 | 0.456 / 0.520 | 5.13 / 5.41 | 5930 / 6097 | 5880 / 6091 |
-| random-32-32-20 | 100 | 5+5 / 5+5 | 1.040 / 1.178 | 10.95 / 11.73 | 13037 / 13512 | 12883 / 13496 |
-| room-32-32-4 | 10 | 5+5 / 5+5 | 0.076 / 0.092 | 1.09 / 1.22 | 1487 / 1500 | 1464 / 1499 |
-| room-32-32-4 | 50 | 5+5 / 5+5 | 0.474 / 0.544 | 5.26 / 5.76 | 7626 / 7899 | 7533 / 7893 |
-| room-32-32-4 | 100 | 5+5 / 5+5 | 1.152 / 1.334 | 12.25 / 13.84 | 17869 / 18276 | 17471 / 18270 |
-| maze-32-32-2 | 10 | 5+5 / 5+5 | 0.118 / 0.144 | 1.72 / 2.10 | 2503 / 2522 | 2499 / 2520 |
-| maze-32-32-2 | 50 | 5+5 / 5+5 | 0.752 / 0.916 | 10.26 / 11.74 | 15920 / 16198 | 15656 / 16188 |
-| maze-32-32-2 | 100 | 5+5 / 5+5 | 1.792 / 2.124 | 22.92 / 26.40 | 35900 / 36525 | 35108 / 36525 |
-| warehouse-10-20-10-2-1 | 10 | 5+5 / 5+5 | 0.376 / 0.404 | 4.98 / 4.87 | 3218 / 3210 | 3218 / 3208 |
-| warehouse-10-20-10-2-1 | 50 | 5+5 / 5+5 | 1.950 / 2.084 | 25.06 / 24.62 | 22605 / 22796 | 22508 / 22796 |
-| warehouse-10-20-10-2-1 | 100 | 5+5 / 5+5 | 4.086 / 4.456 | 52.43 / 51.31 | 48637 / 48877 | 48291 / 48873 |
+| empty-32-32 | 10 | 5+5 / 5+5 | 0.076 / 0.092 | 1.27 / 1.39 | 1071 / 1067 | 1068 / 1065 |
+| empty-32-32 | 50 | 5+5 / 5+5 | 0.400 / 0.452 | 6.27 / 6.55 | 5559 / 5667 | 5546 / 5659 |
+| empty-32-32 | 100 | 5+5 / 5+5 | 0.870 / 0.992 | 13.01 / 13.71 | 11577 / 11748 | 11497 / 11746 |
+| random-32-32-10 | 10 | 5+5 / 5+5 | 0.080 / 0.100 | 1.21 / 1.35 | 1096 / 1114 | 1094 / 1094 |
+| random-32-32-10 | 50 | 5+5 / 5+5 | 0.486 / 0.556 | 5.93 / 6.15 | 5888 / 6003 | 5861 / 5979 |
+| random-32-32-10 | 100 | 5+5 / 5+5 | 1.076 / 1.214 | 12.46 / 13.10 | 12834 / 13059 | 12764 / 13049 |
+| random-32-32-20 | 10 | 5+5 / 5+5 | 0.064 / 0.082 | 1.01 / 1.14 | 1065 / 1087 | 1064 / 1074 |
+| random-32-32-20 | 50 | 5+5 / 5+5 | 0.464 / 0.526 | 5.12 / 5.43 | 5930 / 6097 | 5877 / 6091 |
+| random-32-32-20 | 100 | 5+5 / 5+5 | 1.056 / 1.214 | 10.97 / 11.76 | 13037 / 13512 | 12864 / 13496 |
+| room-32-32-4 | 10 | 5+5 / 5+5 | 0.064 / 0.092 | 1.06 / 1.25 | 1487 / 1500 | 1463 / 1499 |
+| room-32-32-4 | 50 | 5+5 / 5+5 | 0.454 / 0.544 | 5.24 / 5.79 | 7626 / 7899 | 7533 / 7893 |
+| room-32-32-4 | 100 | 5+5 / 5+5 | 1.152 / 1.354 | 12.26 / 13.87 | 17869 / 18276 | 17465 / 18270 |
+| maze-32-32-2 | 10 | 5+5 / 5+5 | 0.094 / 0.146 | 1.57 / 2.13 | 2503 / 2522 | 2498 / 2520 |
+| maze-32-32-2 | 50 | 5+5 / 5+5 | 0.732 / 0.908 | 10.07 / 11.77 | 15920 / 16198 | 15648 / 16188 |
+| maze-32-32-2 | 100 | 5+5 / 5+5 | 1.808 / 2.168 | 22.83 / 26.43 | 35900 / 36525 | 35108 / 36525 |
+| warehouse-10-20-10-2-1 | 10 | 5+5 / 5+5 | 0.350 / 0.408 | 4.83 / 4.94 | 3218 / 3210 | 3210 / 3208 |
+| warehouse-10-20-10-2-1 | 50 | 5+5 / 5+5 | 1.918 / 2.102 | 24.94 / 24.69 | 22605 / 22796 | 22422 / 22794 |
+| warehouse-10-20-10-2-1 | 100 | 5+5 / 5+5 | 4.088 / 4.438 | 52.33 / 51.37 | 48637 / 48877 | 48265 / 48873 |
 
 - **Completeness.** Both solve every instance, with LaCAM and with LaCAM*.
-- **Speed.** Our first plan takes less time than mapf-rs's on all 18 rows, 6 to 18% less,
-  and 77 ms against 86 ms over all 90 runs. In instructions, which do not depend on the
-  load, ours needs fewer on 15 rows; on the warehouse map it needs about 2% more, but
-  still takes less time. Wall clock depends on the load: on a busy machine one pass took
+- **Speed.** Our first plan takes less time than mapf-rs's on all 18 rows, 8 to 36% less,
+  and 76 ms against 87 ms over all 90 runs. In instructions, which do not depend on the
+  load, ours needs fewer on 16 rows; on the warehouse map with 50 and 100 agents it needs
+  1 to 2% more, but still takes less time. Wall clock depends on the load: on a busy machine one pass took
   109 ms against 107 ms. Before #43, ours was 2 to 70 times
   slower: room-32-32-4 with 100 agents took 108 ms against 1.6 ms, with two of its five
   scenarios needing about 20 000 expansions. After #43 it was up to three times slower,
@@ -855,14 +862,14 @@ search). Instructions (user space, `perf stat`) are per run and do not depend on
   indices and fewer allocations per decision closed that (#44).
 - **Quality.** Ours has the cheaper first plan on 16 of the 18 rows, by up to 4%. Before
   #43, mapf-rs was up to 12% cheaper on the room and maze maps. In 1 s, mapf-rs lowers
-  its total by 0.06%, ours by 1.1% (213 822 to 211 453), almost all from the restarts:
-  without them ours improved as little as mapf-rs, and the links both ways changed it by
-  at most 1 per row. Ours ends cheaper on 15 rows, level on one, and dearer on two with
-  10 agents (by 3 and 10).
-- **Budget.** A 1 s LaCAM* run of ours ends after at most 1.22 s, of mapf-rs after at most
-  1.03 s. The budget stops the search in time; the rest is freeing it, about 0.4 µs per
-  node: the restarts make the search generate more nodes (up to 320 000 in 1 s with 10
-  agents). Before #44 ours ended after up to 1.44 s, without restarts after 1.08 s.
+  its total by 0.06%, ours by 1.2% (213 822 to 211 247), almost all from the restarts:
+  without them ours improved by 0.01%, and the links both ways changed it by at most 1
+  per row. Ours ends cheaper on 15 rows, level on one, and dearer on two with 10 agents
+  (by 3 and 2).
+- **Budget.** A 1 s LaCAM* run of ours ends after at most 1.05 s, of mapf-rs after at most
+  1.02 s. The rest is freeing the search, and one step that doubles the hash index and the
+  node list (up to 0.03 s at 500 000 nodes). Before the flat storage (#52) ours ended after
+  up to 1.22 s, before #44 after up to 1.44 s.
 - **Optimality.** With 2, 3, 5 and 10 agents (120 runs), `lacam_star` proved its plan
   optimal 98 times, often within milliseconds; mapf-rs found no plan with a lower sum of
   loss on any of them.
