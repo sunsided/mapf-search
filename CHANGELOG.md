@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/sunsided/mapf-search/compare/v0.5.0...v0.6.0) - 2026-12-12
+
+### Added
+
+- Add LaCAM* and an anytime Outcome::Feasible
+- Add the PIBT+/LaCAM swap rule to PIBT's generator
+
+### Changed
+
+- Clarify the cost wording of the mapf-rs cross-check
+- Document the LaCAM cross-check against mapf-rs
+- Rewire LaCAM* only on a cheaper link; cross-check Feasible plans
+
 ## [0.5.0](https://github.com/sunsided/mapf-search/compare/v0.4.0...v0.5.0) - 2026-12-12
 
 ### Added
