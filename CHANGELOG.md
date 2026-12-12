@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3](https://github.com/sunsided/mapf-search/compare/v0.6.2...v0.6.3) - 2026-12-12
+
+### Changed
+
+- Publish the JavaScript bindings to npm and GitHub Packages
+- Reject oriented graphs without headings in the bindings
+- Check the JavaScript bindings in CI and the tasks
+
 ## [0.6.2](https://github.com/sunsided/mapf-search/compare/v0.6.1...v0.6.2) - 2026-12-12
 
 ### Changed
