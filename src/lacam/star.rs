@@ -5,7 +5,7 @@ use alloc::collections::BinaryHeap;
 use alloc::vec::Vec;
 use core::cmp::Reverse;
 
-use super::{NodeId, Search};
+use super::{Edge, NodeId, Search};
 use crate::graph::{Graph, Vertex};
 
 impl<G: Graph> Search<'_, G> {
@@ -55,11 +55,12 @@ impl<G: Graph> Search<'_, G> {
     /// adding a node and rewiring both relax the links they touch, so otherwise there is
     /// nothing to lower.
     pub(super) fn link(&mut self, from: NodeId, to: NodeId, stack: &mut Vec<NodeId>) {
-        if !self.nodes[from].neighbors.contains(&to) {
-            self.nodes[from].neighbors.push(to);
+        let loss = self.loss(&self.nodes[from].config, &self.nodes[to].config);
+        if !self.nodes[from].neighbors.iter().any(|edge| edge.to == to) {
+            self.nodes[from].neighbors.push(Edge { to, loss });
         }
 
-        let cost = self.nodes[from].g + self.loss(&self.nodes[from].config, &self.nodes[to].config);
+        let cost = self.nodes[from].g + loss;
         if cost < self.nodes[to].g {
             self.rewire(from, stack);
         }
@@ -76,8 +77,8 @@ impl<G: Graph> Search<'_, G> {
             }
 
             for index in 0..self.nodes[id].neighbors.len() {
-                let next = self.nodes[id].neighbors[index];
-                let cost = g + self.loss(&self.nodes[id].config, &self.nodes[next].config);
+                let Edge { to: next, loss } = self.nodes[id].neighbors[index];
+                let cost = g + loss;
                 if cost >= self.nodes[next].g {
                     continue;
                 }

@@ -29,6 +29,7 @@ pub(crate) mod distances;
 pub(crate) mod generator;
 pub(crate) mod swap;
 
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -184,8 +185,9 @@ pub(crate) struct Priorities {
     /// How many steps each agent has spent away from its goal since it last stood there,
     /// indexed by agent.
     waiting: Vec<u64>,
-    /// Each agent's distance from its start to its goal, indexed by agent.
-    start_distance: Vec<u32>,
+    /// Each agent's distance from its start to its goal, indexed by agent. Shared, so
+    /// that `LaCAM`'s copy per node costs no allocation for it.
+    start_distance: Rc<[u32]>,
 }
 
 impl Priorities {
@@ -194,7 +196,7 @@ impl Priorities {
     pub(crate) fn new(start_distance: Vec<u32>) -> Self {
         Self {
             waiting: vec![0; start_distance.len()],
-            start_distance,
+            start_distance: start_distance.into(),
         }
     }
 

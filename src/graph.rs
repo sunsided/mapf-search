@@ -156,6 +156,13 @@ impl Successors {
     pub(crate) fn of(&self, vertex: Vertex) -> &[Vertex] {
         &self.targets[self.offsets[vertex]..self.offsets[vertex + 1]]
     }
+
+    /// Returns `true` if every edge has its reverse. Costs `O(E * d)` for the largest
+    /// out-degree `d`.
+    pub(crate) fn is_symmetric(&self) -> bool {
+        (0..self.vertex_count())
+            .all(|from| self.of(from).iter().all(|&to| self.of(to).contains(&from)))
+    }
 }
 
 impl Graph for Successors {
