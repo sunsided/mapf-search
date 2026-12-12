@@ -18,7 +18,12 @@ engine with pluggable policies.
   The [`Graph`] trait reports the vertex count and the out-neighbours of a vertex through
   a callback (like `heuristic_search::Successors`), so grids need no adjacency lists.
   Two implementations ship: `AdjacencyList` (explicit lists) and `Grid` (4-connected,
-  row-major `y * width + x`, with blocked cells). Generic vertex types (coordinates,
+  row-major `y * width + x`, with blocked cells). `Graph::is_undirected` (default
+  `false`) lets a graph that is undirected by construction say so: `Grid` does, so PIBT
+  and LaCAM copy its out-neighbour index as the in-neighbour index instead of transposing
+  it, and LaCAM* links nodes both ways without checking every edge. `AdjacencyList` keeps
+  the default, so that a directed list that lists both directions stays equal to an
+  undirected one; LaCAM* still finds it symmetric by checking. Generic vertex types (coordinates,
   roadmap nodes) can map onto dense ids; `Conflict` has no generic `V`, because distance tables and constraint sets want dense indices.
 - **Agents.** Each agent has a start and a goal vertex. Starts are pairwise distinct and
   goals are pairwise distinct; `Instance::new` rejects anything else, and vertices out of
@@ -641,7 +646,8 @@ which every agent stands at its goal. No objective, no quality guarantee, not co
   for is reached, and resumes from there on the next miss, as in lacam0 and mapf-rs. PIBT
   asks only about vertices near the agents, so on a large map most of each table is never
   computed. The edges are copied once per run into compact out- and in-neighbour indices
-  (`graph::Successors`, `graph::Predecessors`); the generator and the swap rule walk the
+  (`graph::Successors`, `graph::Predecessors`; on an undirected graph the second is a
+  sorted copy of the first); the generator and the swap rule walk the
   out-neighbour index, which spares them the per-call work of a `Grid`.
 - **Budget.** Asked before every time step; `Stats::expanded` counts steps and
   `Stats::generated` per-agent decisions.
@@ -754,7 +760,8 @@ refinements of `lacam/star.rs`.
   parents. A node whose `g` drops is pushed again if a plan is known and `g + h` is below
   the plan's cost. The known node itself is pushed again unless it cannot improve the plan.
   Each link keeps the loss of its step, so rewiring does not count the agents again.
-- **Links both ways.** If every edge of the graph has its reverse (checked once per run),
+- **Links both ways.** If every edge of the graph has its reverse (`Graph::is_undirected`,
+  or else checked once per run),
   a new node is also linked back to its parent, as in the reference code: the reverse of
   a joint step is then a step without vertex or swap conflict, at the same loss. This
   gives the rewiring more ways. On a directed graph the links stay one-way.
@@ -803,40 +810,38 @@ at a wall-clock budget of 1 s per run (release profile, shared machine). The har
 outside the repository: it would add mapf-rs and the maps as test inputs. Both crates
 report the sum of costs the same way; mapf-rs also reports the sum of loss, and ours is
 computed the same way from the paths. Costs below are the totals over the five scenarios,
-as sum of loss. First-plan times are the mean over the five scenarios of the best of ten
-runs, on a quiet machine; instructions (user space, `perf stat`) are per run and do not
-depend on the load. Every plan of mapf-rs passed its own validator.
+as sum of loss. First-plan times are the mean over the five scenarios of the best of 20
+runs, on a quiet machine, with one process per map: run after the other maps in one
+process, the warehouse map was up to 80% slower for ours (the allocator's state, not the
+search). Instructions (user space, `perf stat`) are per run and do not depend on the load. Every plan of mapf-rs passed its own validator.
 
 | map | agents | solved (ours / mapf-rs) | LaCAM first plan, ms (ours / mapf-rs) | LaCAM first plan, M instructions (ours / mapf-rs) | LaCAM loss (ours / mapf-rs) | LaCAM* loss at 1 s (ours / mapf-rs) |
 | --- | --- | --- | --- | --- | --- | --- |
-| empty-32-32 | 10 | 5+5 / 5+5 | 0.09 / 0.09 | 1.37 / 1.36 | 1071 / 1067 | 1069 / 1065 |
-| empty-32-32 | 50 | 5+5 / 5+5 | 0.42 / 0.46 | 6.36 / 6.51 | 5559 / 5667 | 5558 / 5659 |
-| empty-32-32 | 100 | 5+5 / 5+5 | 0.90 / 1.00 | 13.06 / 13.68 | 11577 / 11748 | 11575 / 11746 |
-| random-32-32-10 | 10 | 5+5 / 5+5 | 0.10 / 0.11 | 1.31 / 1.32 | 1096 / 1114 | 1093 / 1094 |
-| random-32-32-10 | 50 | 5+5 / 5+5 | 0.51 / 0.58 | 6.01 / 6.12 | 5888 / 6003 | 5883 / 5979 |
-| random-32-32-10 | 100 | 5+5 / 5+5 | 1.08 / 1.25 | 12.51 / 13.06 | 12834 / 13059 | 12834 / 13049 |
-| random-32-32-20 | 10 | 5+5 / 5+5 | 0.09 / 0.10 | 1.08 / 1.12 | 1065 / 1087 | 1064 / 1074 |
-| random-32-32-20 | 50 | 5+5 / 5+5 | 0.49 / 0.55 | 5.19 / 5.41 | 5930 / 6097 | 5930 / 6091 |
-| random-32-32-20 | 100 | 5+5 / 5+5 | 1.07 / 1.24 | 11.01 / 11.73 | 13037 / 13512 | 13029 / 13496 |
-| room-32-32-4 | 10 | 5+5 / 5+5 | 0.09 / 0.11 | 1.14 / 1.22 | 1487 / 1500 | 1487 / 1499 |
-| room-32-32-4 | 50 | 5+5 / 5+5 | 0.50 / 0.58 | 5.31 / 5.76 | 7626 / 7899 | 7625 / 7893 |
-| room-32-32-4 | 100 | 5+5 / 5+5 | 1.17 / 1.39 | 12.30 / 13.84 | 17869 / 18276 | 17869 / 18270 |
-| maze-32-32-2 | 10 | 5+5 / 5+5 | 0.13 / 0.15 | 1.78 / 2.10 | 2503 / 2522 | 2503 / 2520 |
-| maze-32-32-2 | 50 | 5+5 / 5+5 | 0.76 / 0.93 | 10.31 / 11.74 | 15920 / 16198 | 15918 / 16188 |
-| maze-32-32-2 | 100 | 5+5 / 5+5 | 1.79 / 2.16 | 22.97 / 26.40 | 35900 / 36525 | 35900 / 36525 |
-| warehouse-10-20-10-2-1 | 10 | 5+5 / 5+5 | 0.73 / 0.43 | 5.47 / 4.87 | 3218 / 3210 | 3216 / 3208 |
-| warehouse-10-20-10-2-1 | 50 | 5+5 / 5+5 | 3.00 / 2.73 | 25.54 / 24.62 | 22605 / 22796 | 22605 / 22794 |
-| warehouse-10-20-10-2-1 | 100 | 5+5 / 5+5 | 4.31 / 4.63 | 52.92 / 51.31 | 48637 / 48877 | 48635 / 48873 |
+| empty-32-32 | 10 | 5+5 / 5+5 | 0.082 / 0.090 | 1.30 / 1.36 | 1071 / 1067 | 1069 / 1065 |
+| empty-32-32 | 50 | 5+5 / 5+5 | 0.402 / 0.444 | 6.29 / 6.51 | 5559 / 5667 | 5558 / 5659 |
+| empty-32-32 | 100 | 5+5 / 5+5 | 0.878 / 0.978 | 12.99 / 13.68 | 11577 / 11748 | 11575 / 11746 |
+| random-32-32-10 | 10 | 5+5 / 5+5 | 0.088 / 0.096 | 1.24 / 1.32 | 1096 / 1114 | 1093 / 1094 |
+| random-32-32-10 | 50 | 5+5 / 5+5 | 0.486 / 0.540 | 5.95 / 6.12 | 5888 / 6003 | 5883 / 5979 |
+| random-32-32-10 | 100 | 5+5 / 5+5 | 1.068 / 1.184 | 12.44 / 13.06 | 12834 / 13059 | 12834 / 13049 |
+| random-32-32-20 | 10 | 5+5 / 5+5 | 0.072 / 0.080 | 1.03 / 1.12 | 1065 / 1087 | 1064 / 1074 |
+| random-32-32-20 | 50 | 5+5 / 5+5 | 0.456 / 0.520 | 5.13 / 5.41 | 5930 / 6097 | 5930 / 6091 |
+| random-32-32-20 | 100 | 5+5 / 5+5 | 1.040 / 1.178 | 10.95 / 11.73 | 13037 / 13512 | 13029 / 13496 |
+| room-32-32-4 | 10 | 5+5 / 5+5 | 0.076 / 0.092 | 1.09 / 1.22 | 1487 / 1500 | 1487 / 1499 |
+| room-32-32-4 | 50 | 5+5 / 5+5 | 0.474 / 0.544 | 5.26 / 5.76 | 7626 / 7899 | 7625 / 7893 |
+| room-32-32-4 | 100 | 5+5 / 5+5 | 1.152 / 1.334 | 12.25 / 13.84 | 17869 / 18276 | 17869 / 18270 |
+| maze-32-32-2 | 10 | 5+5 / 5+5 | 0.118 / 0.144 | 1.72 / 2.10 | 2503 / 2522 | 2503 / 2520 |
+| maze-32-32-2 | 50 | 5+5 / 5+5 | 0.752 / 0.916 | 10.26 / 11.74 | 15920 / 16198 | 15918 / 16188 |
+| maze-32-32-2 | 100 | 5+5 / 5+5 | 1.792 / 2.124 | 22.92 / 26.40 | 35900 / 36525 | 35900 / 36525 |
+| warehouse-10-20-10-2-1 | 10 | 5+5 / 5+5 | 0.376 / 0.404 | 4.98 / 4.87 | 3218 / 3210 | 3216 / 3208 |
+| warehouse-10-20-10-2-1 | 50 | 5+5 / 5+5 | 1.950 / 2.084 | 25.06 / 24.62 | 22605 / 22796 | 22605 / 22794 |
+| warehouse-10-20-10-2-1 | 100 | 5+5 / 5+5 | 4.086 / 4.456 | 52.43 / 51.31 | 48637 / 48877 | 48635 / 48873 |
 
 - **Completeness.** Both solve every instance, with LaCAM and with LaCAM*.
-- **Speed.** Our first plan takes less time than mapf-rs's on 15 of the 18 rows, up to
-  18% less (maze-32-32-2), and about 87 ms against 93 ms over all 90 runs; empty-32-32
-  with 10 agents is level (0.088 against 0.092 ms, within the noise). In instructions,
-  which do not depend on the load, ours needs fewer on 14 rows and as many on one. Wall
-  clock does: on a busy machine one pass took 109 ms against 107 ms. Only the warehouse
-  map is behind: in time with 10 and 50 agents, in instructions (by 3 to 12%) with all
-  three. On its 10 000 cells, copying the edges into the two
-  indices costs more than the search for a few agents. Before #43, ours was 2 to 70 times
+- **Speed.** Our first plan takes less time than mapf-rs's on all 18 rows, 6 to 18% less,
+  and 77 ms against 86 ms over all 90 runs. In instructions, which do not depend on the
+  load, ours needs fewer on 15 rows; on the warehouse map it needs about 2% more, but
+  still takes less time. Wall clock depends on the load: on a busy machine one pass took
+  109 ms against 107 ms. Before #43, ours was 2 to 70 times
   slower: room-32-32-4 with 100 agents took 108 ms against 1.6 ms, with two of its five
   scenarios needing about 20 000 expansions. After #43 it was up to three times slower,
   mostly because it computed every distance table in full; the lazy distances, the edge

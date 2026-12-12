@@ -44,7 +44,7 @@ impl Distances {
     /// Empty tables for the goals of `agents` on `graph`. Costs `O(V + E)` for the
     /// in-neighbour index and `O(V)` memory per agent; the searches run later.
     pub(crate) fn new(graph: &Successors, agents: &[Agent]) -> Self {
-        let predecessors = Predecessors::new(graph);
+        let predecessors = Predecessors::reverse(graph);
         let tables = agents
             .iter()
             .map(|agent| {
