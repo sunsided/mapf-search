@@ -246,3 +246,21 @@ impl Predecessors {
         distance
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The compact edge indices.
+
+    use super::*;
+
+    /// The symmetry test that lets `LaCAM*` link nodes both ways: true for a grid and an
+    /// undirected list, false once one edge lacks its reverse.
+    #[test]
+    fn symmetry_needs_every_reverse_edge() {
+        let edges = [(0, 1), (1, 2), (2, 0)];
+
+        assert!(Successors::new(&Grid::parse(&["..", ".@"])).is_symmetric());
+        assert!(Successors::new(&AdjacencyList::undirected(3, &edges)).is_symmetric());
+        assert!(!Successors::new(&AdjacencyList::directed(3, &edges)).is_symmetric());
+    }
+}
