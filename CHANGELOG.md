@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2](https://github.com/sunsided/mapf-search/compare/v0.6.1...v0.6.2) - 2026-12-12
+
+### Changed
+
+- Document LaCAM's flat storage and the new cross-check numbers
+- Store LaCAM's nodes in shared chunks to end on time
+- Ask the budget before a LaCAM* restart
+- Restart LaCAM* from the start node, seeded
+- Test reversing an undirected graph with unsorted lists
+- Document Graph::is_undirected and the per-map cross-check
+- Let a graph declare itself undirected and skip the transpose
+- Test the symmetry check that gates LaCAM*'s two-way links
+- Document the lazy distances, two-way links and new cross-check
+- Branch on each of the Grid's four directions instead of collecting them
+- Link LaCAM* nodes both ways and cut its per-node allocations
+- Walk PIBT's edges through a compact out-neighbour index
+- Compute PIBT's distances lazily and stop allocating per decision
+
 ## [0.6.1](https://github.com/sunsided/mapf-search/compare/v0.6.0...v0.6.1) - 2026-12-12
 
 ### Changed
