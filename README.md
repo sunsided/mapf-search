@@ -77,8 +77,8 @@ mapf-search = "0.1"
 - LaCAM, lazy constraints addition search: a depth-first search over joint configurations
   with PIBT as its successor generator; complete, not optimal (`lacam`)
 - LaCAM\*, LaCAM that goes on after the first plan and rewires known configurations to
-  cheaper parents: anytime, and optimal for the sum of loss when it ends before its budget
-  (`lacam_star`)
+  cheaper parents, with seeded restarts: anytime, and optimal for the sum of loss when it
+  ends before its budget (`lacam_star`, `lacam_star_with`, `LacamStarConfig`)
 - PIBT\*_T, PIBT for robots that face a heading, move only forward and need time to turn in
   place, with cycle handling, swaps and a push escape trigger, on grids or any
   `OrientedGraph`; seeded, neither optimal nor complete (`pibt_turns`, `TurnResult`)

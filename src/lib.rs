@@ -38,7 +38,8 @@
 //!   time; very fast, neither optimal nor complete.
 //! - [`lacam()`]: lazy constraints addition search, a depth-first search over joint
 //!   configurations with PIBT as its successor generator; complete, not optimal.
-//!   [`lacam_star()`] goes on after the first plan: anytime, and optimal for the sum of
+//!   [`lacam_star()`] goes on after the first plan, with seeded restarts
+//!   ([`lacam_star_with()`], [`LacamStarConfig`]): anytime, and optimal for the sum of
 //!   loss when it ends before its budget.
 //! - [`pibt_turns()`]: PIBT*_T, PIBT for agents that face a heading, move only forward and
 //!   need time to turn, on any [`OrientedGraph`] such as a [`Grid`] ([`TurnResult`]).
@@ -160,7 +161,7 @@ pub use independence::cbs_id;
 #[cfg(feature = "parallel")]
 pub use independence::cbs_id_par;
 pub use instance::{Agent, AgentId, Instance, InstanceError, TaskAgent, TaskInstance, UaInstance};
-pub use lacam::{lacam, lacam_star};
+pub use lacam::{LacamStarConfig, lacam, lacam_star, lacam_star_with};
 pub use lns2::{Lns2Config, lns2};
 pub use low_level::space_time_astar;
 #[cfg(feature = "multi-objective")]

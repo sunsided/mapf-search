@@ -48,6 +48,7 @@ use crate::path::{Path, trim_trailing_waits};
 use crate::pibt::distances::Distances;
 use crate::pibt::generator::{Fixed, Generator};
 use crate::pibt::{Priorities, all_at_goals};
+use crate::random::Random;
 use crate::solution::{MapfResult, Outcome, Solution};
 
 /// Finds a conflict-free plan with `LaCAM`: a lazy depth-first search over joint
@@ -84,7 +85,7 @@ use crate::solution::{MapfResult, Outcome, Solution};
 /// # Ok::<(), mapf_search::InstanceError>(())
 /// ```
 pub fn lacam<G: Graph>(instance: &Instance<G>, budget: impl Budget<Stats>) -> MapfResult {
-    search(instance, false, budget)
+    search(instance, false, 0, budget)
 }
 
 /// Finds a plan with `LaCAM*`, `LaCAM` that goes on after the first plan, and returns the
@@ -106,6 +107,11 @@ pub fn lacam<G: Graph>(instance: &Instance<G>, budget: impl Budget<Stats>) -> Ma
 /// The proof of optimality needs the configurations around the plan, which grow
 /// exponentially with the number of agents: on all but small instances, expect
 /// [`Outcome::Feasible`], and pass a budget.
+///
+/// Once it has a plan, `LaCAM*` restarts now and then from the start configuration, as
+/// `LaCAM3` does, which lets it leave a region of the search that no longer improves the
+/// plan. The restarts are random; this function seeds them with `0`, so that a run is
+/// reproducible. Use [`lacam_star_with`] for another seed.
 ///
 /// `budget` is asked before every low-level expansion; [`MapfResult::stats`] counts as for
 /// [`lacam`].
@@ -131,13 +137,57 @@ pub fn lacam<G: Graph>(instance: &Instance<G>, budget: impl Budget<Stats>) -> Ma
 /// # Ok::<(), mapf_search::InstanceError>(())
 /// ```
 pub fn lacam_star<G: Graph>(instance: &Instance<G>, budget: impl Budget<Stats>) -> MapfResult {
-    search(instance, true, budget)
+    lacam_star_with(instance, LacamStarConfig::default(), budget)
 }
+
+/// The settings of [`lacam_star_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LacamStarConfig {
+    /// The seed of the restarts: the same instance, configuration and budget give the same
+    /// result. The default is `0`, the seed of [`lacam_star`].
+    pub seed: u64,
+}
+
+/// [`lacam_star`] with the restarts seeded by `config`. Runs with different seeds explore
+/// the configurations in different orders, so with a budget they can end with different
+/// plans; each `Solved` plan is optimal for the sum of loss.
+///
+/// # Examples
+///
+/// ```
+/// use mapf_search::{Agent, Grid, Instance, LacamStarConfig, Limits, lacam_star_with};
+///
+/// let grid = Grid::new(3, 3);
+/// let agents = vec![
+///     Agent { start: grid.vertex(0, 1), goal: grid.vertex(2, 1) },
+///     Agent { start: grid.vertex(1, 0), goal: grid.vertex(1, 2) },
+/// ];
+/// let instance = Instance::new(grid, agents)?;
+///
+/// let config = LacamStarConfig { seed: 7 };
+/// let result = lacam_star_with(&instance, config, Limits::expansions(100_000));
+/// assert_eq!(result.solution().map(|solution| solution.sum_of_costs), Some(5));
+/// # Ok::<(), mapf_search::InstanceError>(())
+/// ```
+pub fn lacam_star_with<G: Graph>(
+    instance: &Instance<G>,
+    config: LacamStarConfig,
+    budget: impl Budget<Stats>,
+) -> MapfResult {
+    search(instance, true, config.seed, budget)
+}
+
+/// Once `LaCAM*` has a plan, each expansion except at the start node is replaced by a
+/// restart from the start configuration with a chance of one in this many. Restarts once in 100 to 300 expansions
+/// gave the cheapest plans at 1 s on the 32x32 benchmark maps, and a fixed period did worse
+/// than random ones.
+const RESTART_ONE_IN: usize = 100;
 
 /// Runs `LaCAM` on `instance`, or `LaCAM*` if `optimize` is set.
 fn search<G: Graph>(
     instance: &Instance<G>,
     optimize: bool,
+    seed: u64,
     mut budget: impl Budget<Stats>,
 ) -> MapfResult {
     let graph = Successors::new(instance.graph());
@@ -160,6 +210,7 @@ fn search<G: Graph>(
         seen: BTreeMap::new(),
         goal: None,
         stats: Stats::default(),
+        random: Random::new(seed),
     };
     let start = instance.agents().iter().map(|agent| agent.start).collect();
     search.add(start, None, Priorities::new(start_distance));
@@ -266,6 +317,8 @@ struct Search<'a, G> {
     goal: Option<NodeId>,
     /// Counters reported in [`MapfResult::stats`].
     stats: Stats,
+    /// Decides the restarts of `LaCAM*`.
+    random: Random,
 }
 
 impl<G: Graph> Search<'_, G> {
@@ -291,6 +344,11 @@ impl<G: Graph> Search<'_, G> {
                 return self.goal.map_or(Outcome::LimitReached, |goal| {
                     Outcome::Feasible(Solution::new(self.paths_to(goal)))
                 });
+            }
+
+            if self.restarts_now(id) {
+                stack.push(0);
+                continue;
             }
 
             let low = self.nodes[id].next;
