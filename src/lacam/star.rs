@@ -62,7 +62,7 @@ impl<G: Graph> Search<'_, G> {
     /// adding a node and rewiring both relax the links they touch, so otherwise there is
     /// nothing to lower.
     pub(super) fn link(&mut self, from: NodeId, to: NodeId, stack: &mut Vec<NodeId>) {
-        let loss = self.loss(&self.nodes[from].config, &self.nodes[to].config);
+        let loss = self.loss(self.configs.get(from), self.configs.get(to));
         if !self.nodes[from].neighbors.iter().any(|edge| edge.to == to) {
             self.nodes[from].neighbors.push(Edge { to, loss });
         }
