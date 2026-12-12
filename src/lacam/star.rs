@@ -5,7 +5,7 @@ use alloc::collections::BinaryHeap;
 use alloc::vec::Vec;
 use core::cmp::Reverse;
 
-use super::{Edge, NodeId, Search};
+use super::{Edge, NodeId, RESTART_ONE_IN, Search};
 use crate::graph::{Graph, Vertex};
 
 impl<G: Graph> Search<'_, G> {
@@ -34,6 +34,13 @@ impl<G: Graph> Search<'_, G> {
                 u64::from(self.distances.get(agent, vertex).unwrap_or(u32::MAX))
             })
             .sum()
+    }
+
+    /// Returns `true` if `LaCAM*` restarts from the start node (id 0) instead of expanding
+    /// node `id`: once a plan is known, by a chance of one in [`RESTART_ONE_IN`]. Never at
+    /// the start node itself.
+    pub(super) fn restarts_now(&mut self, id: NodeId) -> bool {
+        self.optimize && self.goal.is_some() && id != 0 && self.random.below(RESTART_ONE_IN) == 0
     }
 
     /// Returns `true` if node `id` can lead to a plan cheaper than the best one, or no plan

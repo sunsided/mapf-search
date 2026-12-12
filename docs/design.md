@@ -772,10 +772,16 @@ refinements of `lacam/star.rs`.
   without one `Unsolvable`. The budget stops the search with `Feasible` (the best plan so
   far, a new `Outcome` variant) or, before any plan, `LimitReached`. `Outcome` is
   `#[non_exhaustive]` now, so later anytime solvers need no breaking change.
-- **Differences to the reference code.** No random restarts (`lacam2` occasionally pushes
-  the start node again to diversify the search) and no random tie-breaks, so improvements
-  on large instances come slowly; the rewiring runs Dijkstra with a binary heap instead of
-  a FIFO label-correcting pass.
+- **Restarts.** Once a plan is known, each expansion is replaced by a restart from the
+  start node with a chance of one in 100 (`RESTART_ONE_IN`), as `LaCAM3` does: the
+  depth-first search otherwise stays deep in one region that no longer improves the plan.
+  The chance comes from a seeded generator: `lacam_star` uses seed 0, `lacam_star_with`
+  takes a `LacamStarConfig`. At 1 s on the 32x32 maps, restarts once in 100 to 300
+  expansions gave about the same cost, once in 10 or 30 more, and a fixed period of 100
+  more than random ones. Shuffling the low-level children (the paper, mapf-rs) changed
+  nothing measurable, so the children keep the graph's order.
+- **Differences to the reference code.** No random tie-breaks in the low level or in PIBT;
+  the rewiring runs Dijkstra with a binary heap instead of a FIFO label-correcting pass.
 
 ### Tests and measurements
 
@@ -788,12 +794,13 @@ that every `Solved` plan has the optimal sum of loss and every `Feasible` one no
 in the cross-check, the solver fuzz target and the benchmark.
 
 On 400 random 10x10 grids with 15% obstacles, both at 20 000 expansions: with 4 agents
-LaCAM* proved 344 plans optimal and returned 37 as `Feasible`; it found a cheaper plan
-than LaCAM in 110 of 381 and lowered the total sum of costs from 11 203 to 10 846. With 8
-agents it proved 59 and improved 74 of 369 (23 216 to 22 985), with 15 agents it proved
-none and improved 34 of 357 (48 003 to 47 823). The 400 runs took 0.35 s, 3.3 s and 9.9 s
-(0.6 s, 6.8 s and 17 s before the lazy distances, the cached link losses and the low-level
-list).
+LaCAM* proved 350 plans optimal and returned 31 as `Feasible`; it found a cheaper plan
+than LaCAM in 118 of 381 and lowered the total sum of costs from 11 203 to 10 828. With 8
+agents it proved 95 and improved 245 of 369 (23 216 to 22 015), with 15 agents it proved
+none and improved 288 of 357 (48 003 to 45 093). The 400 runs took 0.32 s, 3.6 s and 9.2 s.
+Without restarts it proved 344 and 59, improved 110, 74 and 34, and reached 10 846,
+22 985 and 47 823; before the lazy distances, the cached link losses and the low-level
+list the runs took 0.6 s, 6.8 s and 17 s.
 LaCAM's first plans are cheaper since the hindrance tie-break, which leaves less to
 improve.
 A known successor is linked once, and the rewiring runs only when the link is a cheaper
@@ -817,24 +824,24 @@ search). Instructions (user space, `perf stat`) are per run and do not depend on
 
 | map | agents | solved (ours / mapf-rs) | LaCAM first plan, ms (ours / mapf-rs) | LaCAM first plan, M instructions (ours / mapf-rs) | LaCAM loss (ours / mapf-rs) | LaCAM* loss at 1 s (ours / mapf-rs) |
 | --- | --- | --- | --- | --- | --- | --- |
-| empty-32-32 | 10 | 5+5 / 5+5 | 0.082 / 0.090 | 1.30 / 1.36 | 1071 / 1067 | 1069 / 1065 |
-| empty-32-32 | 50 | 5+5 / 5+5 | 0.402 / 0.444 | 6.29 / 6.51 | 5559 / 5667 | 5558 / 5659 |
-| empty-32-32 | 100 | 5+5 / 5+5 | 0.878 / 0.978 | 12.99 / 13.68 | 11577 / 11748 | 11575 / 11746 |
-| random-32-32-10 | 10 | 5+5 / 5+5 | 0.088 / 0.096 | 1.24 / 1.32 | 1096 / 1114 | 1093 / 1094 |
-| random-32-32-10 | 50 | 5+5 / 5+5 | 0.486 / 0.540 | 5.95 / 6.12 | 5888 / 6003 | 5883 / 5979 |
-| random-32-32-10 | 100 | 5+5 / 5+5 | 1.068 / 1.184 | 12.44 / 13.06 | 12834 / 13059 | 12834 / 13049 |
+| empty-32-32 | 10 | 5+5 / 5+5 | 0.082 / 0.090 | 1.30 / 1.36 | 1071 / 1067 | 1068 / 1065 |
+| empty-32-32 | 50 | 5+5 / 5+5 | 0.402 / 0.444 | 6.29 / 6.51 | 5559 / 5667 | 5549 / 5659 |
+| empty-32-32 | 100 | 5+5 / 5+5 | 0.878 / 0.978 | 12.99 / 13.68 | 11577 / 11748 | 11533 / 11746 |
+| random-32-32-10 | 10 | 5+5 / 5+5 | 0.088 / 0.096 | 1.24 / 1.32 | 1096 / 1114 | 1094 / 1094 |
+| random-32-32-10 | 50 | 5+5 / 5+5 | 0.486 / 0.540 | 5.95 / 6.12 | 5888 / 6003 | 5862 / 5979 |
+| random-32-32-10 | 100 | 5+5 / 5+5 | 1.068 / 1.184 | 12.44 / 13.06 | 12834 / 13059 | 12772 / 13049 |
 | random-32-32-20 | 10 | 5+5 / 5+5 | 0.072 / 0.080 | 1.03 / 1.12 | 1065 / 1087 | 1064 / 1074 |
-| random-32-32-20 | 50 | 5+5 / 5+5 | 0.456 / 0.520 | 5.13 / 5.41 | 5930 / 6097 | 5930 / 6091 |
-| random-32-32-20 | 100 | 5+5 / 5+5 | 1.040 / 1.178 | 10.95 / 11.73 | 13037 / 13512 | 13029 / 13496 |
-| room-32-32-4 | 10 | 5+5 / 5+5 | 0.076 / 0.092 | 1.09 / 1.22 | 1487 / 1500 | 1487 / 1499 |
-| room-32-32-4 | 50 | 5+5 / 5+5 | 0.474 / 0.544 | 5.26 / 5.76 | 7626 / 7899 | 7625 / 7893 |
-| room-32-32-4 | 100 | 5+5 / 5+5 | 1.152 / 1.334 | 12.25 / 13.84 | 17869 / 18276 | 17869 / 18270 |
-| maze-32-32-2 | 10 | 5+5 / 5+5 | 0.118 / 0.144 | 1.72 / 2.10 | 2503 / 2522 | 2503 / 2520 |
-| maze-32-32-2 | 50 | 5+5 / 5+5 | 0.752 / 0.916 | 10.26 / 11.74 | 15920 / 16198 | 15918 / 16188 |
-| maze-32-32-2 | 100 | 5+5 / 5+5 | 1.792 / 2.124 | 22.92 / 26.40 | 35900 / 36525 | 35900 / 36525 |
-| warehouse-10-20-10-2-1 | 10 | 5+5 / 5+5 | 0.376 / 0.404 | 4.98 / 4.87 | 3218 / 3210 | 3216 / 3208 |
-| warehouse-10-20-10-2-1 | 50 | 5+5 / 5+5 | 1.950 / 2.084 | 25.06 / 24.62 | 22605 / 22796 | 22605 / 22794 |
-| warehouse-10-20-10-2-1 | 100 | 5+5 / 5+5 | 4.086 / 4.456 | 52.43 / 51.31 | 48637 / 48877 | 48635 / 48873 |
+| random-32-32-20 | 50 | 5+5 / 5+5 | 0.456 / 0.520 | 5.13 / 5.41 | 5930 / 6097 | 5880 / 6091 |
+| random-32-32-20 | 100 | 5+5 / 5+5 | 1.040 / 1.178 | 10.95 / 11.73 | 13037 / 13512 | 12883 / 13496 |
+| room-32-32-4 | 10 | 5+5 / 5+5 | 0.076 / 0.092 | 1.09 / 1.22 | 1487 / 1500 | 1464 / 1499 |
+| room-32-32-4 | 50 | 5+5 / 5+5 | 0.474 / 0.544 | 5.26 / 5.76 | 7626 / 7899 | 7533 / 7893 |
+| room-32-32-4 | 100 | 5+5 / 5+5 | 1.152 / 1.334 | 12.25 / 13.84 | 17869 / 18276 | 17471 / 18270 |
+| maze-32-32-2 | 10 | 5+5 / 5+5 | 0.118 / 0.144 | 1.72 / 2.10 | 2503 / 2522 | 2499 / 2520 |
+| maze-32-32-2 | 50 | 5+5 / 5+5 | 0.752 / 0.916 | 10.26 / 11.74 | 15920 / 16198 | 15656 / 16188 |
+| maze-32-32-2 | 100 | 5+5 / 5+5 | 1.792 / 2.124 | 22.92 / 26.40 | 35900 / 36525 | 35108 / 36525 |
+| warehouse-10-20-10-2-1 | 10 | 5+5 / 5+5 | 0.376 / 0.404 | 4.98 / 4.87 | 3218 / 3210 | 3218 / 3208 |
+| warehouse-10-20-10-2-1 | 50 | 5+5 / 5+5 | 1.950 / 2.084 | 25.06 / 24.62 | 22605 / 22796 | 22508 / 22796 |
+| warehouse-10-20-10-2-1 | 100 | 5+5 / 5+5 | 4.086 / 4.456 | 52.43 / 51.31 | 48637 / 48877 | 48291 / 48873 |
 
 - **Completeness.** Both solve every instance, with LaCAM and with LaCAM*.
 - **Speed.** Our first plan takes less time than mapf-rs's on all 18 rows, 6 to 18% less,
@@ -847,14 +854,15 @@ search). Instructions (user space, `perf stat`) are per run and do not depend on
   mostly because it computed every distance table in full; the lazy distances, the edge
   indices and fewer allocations per decision closed that (#44).
 - **Quality.** Ours has the cheaper first plan on 16 of the 18 rows, by up to 4%. Before
-  #43, mapf-rs was up to 12% cheaper on the room and maze maps. Both improve little in
-  1 s at 50 and 100 agents. The links both ways changed our losses at 1 s by at most 1
-  per row, which is not measurable here. With 10 agents mapf-rs improves
-  more (by up to 1.8%), which its random restarts and tie-breaks may explain; ours still
-  ends cheaper on 16 of the 18 rows.
-- **Budget.** A 1 s LaCAM* run of ours ends after at most 1.08 s, of mapf-rs after at most
-  1.03 s. The budget stops the search in time; the rest is freeing it. Before #44 ours
-  ended after up to 1.44 s.
+  #43, mapf-rs was up to 12% cheaper on the room and maze maps. In 1 s, mapf-rs lowers
+  its total by 0.06%, ours by 1.1% (213 822 to 211 453), almost all from the restarts:
+  without them ours improved as little as mapf-rs, and the links both ways changed it by
+  at most 1 per row. Ours ends cheaper on 15 rows, level on one, and dearer on two with
+  10 agents (by 3 and 10).
+- **Budget.** A 1 s LaCAM* run of ours ends after at most 1.22 s, of mapf-rs after at most
+  1.03 s. The budget stops the search in time; the rest is freeing it, about 0.4 µs per
+  node: the restarts make the search generate more nodes (up to 320 000 in 1 s with 10
+  agents). Before #44 ours ended after up to 1.44 s, without restarts after 1.08 s.
 - **Optimality.** With 2, 3, 5 and 10 agents (120 runs), `lacam_star` proved its plan
   optimal 98 times, often within milliseconds; mapf-rs found no plan with a lower sum of
   loss on any of them.
