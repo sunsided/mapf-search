@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4](https://github.com/sunsided/mapf-search/compare/v0.6.3...v0.6.4) - 2026-12-12
+
+### Fixed
+
+- Fix the build of the npm package in the release workflow
+
 ## [0.6.3](https://github.com/sunsided/mapf-search/compare/v0.6.2...v0.6.3) - 2026-12-12
 
 ### Changed
