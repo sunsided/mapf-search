@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use crate::graph::{Graph, Vertex};
 use crate::instance::AgentId;
+use crate::pibt::swap::SwapRule;
 
 /// A fixed move: the agent must stand at the vertex at the next step.
 pub(crate) type Fixed = (AgentId, Vertex);
@@ -136,10 +137,19 @@ impl<'a, G: Graph> Generator<'a, G> {
 
     /// The recursive procedure of PIBT: plans `agent`, which inherited its priority from
     /// `pusher` if any, and returns `true` if it found a vertex other than staying stuck.
+    ///
+    /// If the swap rule finds a partner, `agent` tries its candidates in reverse, and if it
+    /// takes the first of them, pulls the partner into the vertex it leaves.
     fn plan(&mut self, agent: AgentId, pusher: Option<AgentId>) -> bool {
         self.decisions += 1;
 
-        for vertex in self.candidates(agent) {
+        let mut candidates = self.candidates(agent);
+        let partner = self.swap_partner(agent, &candidates);
+        if partner.is_some() {
+            candidates.reverse();
+        }
+
+        for (index, vertex) in candidates.into_iter().enumerate() {
             if self.reserved[vertex].is_some() || self.swaps(agent, vertex) {
                 continue;
             }
@@ -157,6 +167,10 @@ impl<'a, G: Graph> Generator<'a, G> {
                 }
             }
 
+            if let Some(partner) = partner.filter(|_| index == 0) {
+                self.pull(partner, self.here[agent]);
+            }
+
             return true;
         }
 
@@ -170,6 +184,15 @@ impl<'a, G: Graph> Generator<'a, G> {
     fn swaps(&self, agent: AgentId, vertex: Vertex) -> bool {
         self.occupant[vertex]
             .is_some_and(|other| other != agent && self.next[other] == Some(self.here[agent]))
+    }
+
+    /// Moves the swap `partner` into `vacated`, the vertex the agent it swaps with leaves,
+    /// unless the partner has a decision (a fixed move included) or another agent has
+    /// claimed `vacated`.
+    fn pull(&mut self, partner: AgentId, vacated: Vertex) {
+        if self.next[partner].is_none() && self.reserved[vacated].is_none() {
+            self.reserve(partner, vacated);
+        }
     }
 
     /// Claims `vertex` for `agent` at the next step, releasing what it claimed before.
@@ -196,5 +219,33 @@ impl<'a, G: Graph> Generator<'a, G> {
             .sort_by_key(|&vertex| (distances[vertex], self.occupant[vertex].is_some(), vertex));
 
         candidates
+    }
+}
+
+impl<G: Graph> SwapRule for Generator<'_, G> {
+    type Graph = G;
+
+    fn graph(&self) -> &G {
+        self.graph
+    }
+
+    fn occupant(&self, vertex: Vertex) -> Option<AgentId> {
+        self.occupant[vertex]
+    }
+
+    fn position(&self, agent: AgentId) -> Vertex {
+        self.here[agent]
+    }
+
+    fn undecided(&self, agent: AgentId) -> bool {
+        self.next[agent].is_none()
+    }
+
+    fn is_goal(&self, agent: AgentId, vertex: Vertex) -> bool {
+        self.distances[agent][vertex] == Some(0)
+    }
+
+    fn least(&self, agent: AgentId, vertex: Vertex) -> u32 {
+        self.distances[agent][vertex].unwrap_or(u32::MAX)
     }
 }

@@ -60,11 +60,11 @@ use crate::solution::{MapfResult, Outcome, Solution};
 /// ```
 /// use mapf_search::{Agent, Grid, Instance, Limits, first_conflict, lacam};
 ///
-/// // Two agents swap the ends of a corridor with a side pocket, which PIBT cannot solve.
+/// // Two neighbours in a corridor with a side pocket swap places, which PIBT cannot solve.
 /// let grid = Grid::parse(&["...", "@.@"]);
 /// let agents = vec![
-///     Agent { start: grid.vertex(0, 0), goal: grid.vertex(2, 0) },
-///     Agent { start: grid.vertex(2, 0), goal: grid.vertex(0, 0) },
+///     Agent { start: grid.vertex(0, 0), goal: grid.vertex(1, 0) },
+///     Agent { start: grid.vertex(1, 0), goal: grid.vertex(0, 0) },
 /// ];
 /// let instance = Instance::new(grid, agents)?;
 ///
@@ -321,11 +321,12 @@ mod tests {
         }
     }
 
-    /// PIBT livelocks in a corridor with a side pocket; `LaCAM` finds the plan.
+    /// PIBT livelocks when two neighbours in a corridor with a side pocket swap places;
+    /// `LaCAM` finds the plan.
     #[test]
     fn solves_where_pibt_livelocks() {
         let grid = Grid::parse(&["...", "@.@"]);
-        let agents = vec![Agent { start: 1, goal: 1 }, Agent { start: 0, goal: 2 }];
+        let agents = vec![Agent { start: 0, goal: 1 }, Agent { start: 1, goal: 0 }];
         let instance = Instance::new(grid, agents).expect("valid");
 
         let result = lacam(&instance, Limits::expansions(1_000));
