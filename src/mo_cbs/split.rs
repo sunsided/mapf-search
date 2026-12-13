@@ -10,13 +10,77 @@
 //! vector, the two things P-nodes are defined by.
 
 use alloc::rc::Rc;
+use alloc::vec::Vec;
 
 use super::Child;
 use super::node::{Node, ParetoSet};
 use crate::cbs::Splitting;
 use crate::conflict::{Conflict, conflicts, first_conflict};
-use crate::constraint::Constraint;
+use crate::constraint::{Constraint, ConstraintSet};
 use crate::graph::Vertex;
+use crate::instance::AgentId;
+use crate::path::Time;
+
+/// What one branch of the constraint tree adds: a [`Constraint`], or one of the two
+/// halves of a target split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Restriction {
+    /// A constraint, as in CBS.
+    Constraint(Constraint),
+    /// `agent` must arrive at its goal for good after `time`; the goal stays allowed.
+    FinishAfter {
+        /// The constrained agent.
+        agent: AgentId,
+        /// Its final arrival must come later than this.
+        time: Time,
+    },
+    /// `agent` must not occupy `vertex` at `time` or at any later time.
+    BlockFrom {
+        /// The constrained agent.
+        agent: AgentId,
+        /// The forbidden vertex.
+        vertex: Vertex,
+        /// The first time it is forbidden.
+        time: Time,
+    },
+}
+
+impl Restriction {
+    /// The agents whose paths in `paths` must be replanned once this is added: see
+    /// [`Constraint::affected`]; the constrained agent for a target split.
+    pub(super) fn affected(&self, paths: &[Rc<[Vertex]>]) -> Vec<AgentId> {
+        match *self {
+            Self::Constraint(constraint) => constraint.affected(paths),
+            Self::FinishAfter { agent, .. } | Self::BlockFrom { agent, .. } => Vec::from([agent]),
+        }
+    }
+
+    /// The set of what `restrictions` mean for `agent` (see [`ConstraintSet::for_agent`]);
+    /// a target split implies nothing for other agents.
+    pub(super) fn set_for(agent: AgentId, restrictions: &[Self]) -> ConstraintSet {
+        let mut set = ConstraintSet::new();
+        for restriction in restrictions {
+            match *restriction {
+                Self::Constraint(constraint) if constraint.agent() == agent => {
+                    set.insert(&constraint);
+                }
+                Self::Constraint(constraint) => constraint
+                    .implied_for(agent)
+                    .iter()
+                    .for_each(|implied| set.insert(implied)),
+                Self::FinishAfter { agent: own, time } if own == agent => set.finish_after(time),
+                Self::BlockFrom {
+                    agent: own,
+                    vertex,
+                    time,
+                } if own == agent => set.block_from(vertex, time),
+                Self::FinishAfter { .. } | Self::BlockFrom { .. } => {}
+            }
+        }
+
+        set
+    }
+}
 
 /// The conflict of `node` to split, or `None` if its paths are conflict-free: with
 /// `prioritize`, the earliest of the most cardinal class ([`class`]), else the earliest.
@@ -59,21 +123,66 @@ fn cardinal<const N: usize>(node: &Node<N>, conflict: Conflict) -> [bool; 2] {
     })
 }
 
-/// The two constraints that split `conflict` of `node`. Disjoint splitting constrains the
+/// The two restrictions that split `conflict` of `node`: a target split for a target
+/// conflict (see the module docs), else two constraints. Disjoint splitting constrains the
 /// second agent if the conflict is cardinal only for it, else the first.
 pub(super) fn constraints<const N: usize>(
     node: &Node<N>,
     conflict: Conflict,
     splitting: Splitting,
-) -> [Constraint; 2] {
-    match splitting {
+) -> [Restriction; 2] {
+    if let Some(split) = target_split(node, conflict) {
+        return split;
+    }
+
+    let constraints = match splitting {
         Splitting::Standard => Constraint::resolving(conflict),
         Splitting::Disjoint => {
             let side = usize::from(cardinal(node, conflict) == [false, true]);
 
             Constraint::disjoint(conflict, side)
         }
-    }
+    };
+
+    constraints.map(Restriction::Constraint)
+}
+
+/// The target split of `conflict` if it is a vertex conflict at the goal of one of its
+/// agents at or after that agent's final arrival; else `None`.
+fn target_split<const N: usize>(node: &Node<N>, conflict: Conflict) -> Option<[Restriction; 2]> {
+    let Conflict::Vertex {
+        agents: (a, b),
+        vertex,
+        time,
+    } = conflict
+    else {
+        return None;
+    };
+
+    // Paths end at the goal, so from index `len - 1` on the agent stays there.
+    let is_parked = |agent: AgentId| {
+        let path = &node.paths[agent];
+        path.last() == Some(&vertex) && time as usize + 1 >= path.len()
+    };
+    let (parked, other) = if is_parked(a) {
+        (a, b)
+    } else if is_parked(b) {
+        (b, a)
+    } else {
+        return None;
+    };
+
+    Some([
+        Restriction::FinishAfter {
+            agent: parked,
+            time,
+        },
+        Restriction::BlockFrom {
+            agent: other,
+            vertex,
+            time,
+        },
+    ])
 }
 
 /// `parent` with the paths `child` offers, if every replanned agent has a path of exactly

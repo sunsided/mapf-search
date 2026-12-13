@@ -36,7 +36,9 @@
 //! `-t` variant, and [`LowLevel`] picks BOA*-st (`-b`, two objectives) or NAMOA*dr-st
 //! (`-n`, any number). [`MoCbsConfig::improved`] adds the paper's feasibility check and,
 //! beyond the paper, ICBS-style conflict prioritization, bypass and disjoint splitting
-//! ([`split`]); none of them changes the front.
+//! ([`split`]); none of them changes the front. Every configuration splits a conflict at
+//! an agent's goal after its final arrival by target reasoning (Li et al. 2021), so that
+//! an objective in which waiting is free cannot keep the search from ending there.
 //!
 //! Costs follow goal-stay, as everywhere in the crate: an agent pays for every move and
 //! wait until its final arrival at its goal and nothing afterwards. With one objective and
@@ -56,9 +58,9 @@ use multiobjective_search::{Dominates, weakly_dominates};
 
 use self::low_level::{Heuristic, Problem, pareto_paths};
 use self::node::{Combinations, Node, ParetoSet};
+use self::split::Restriction;
 use crate::cbs::Splitting;
 use crate::conflict::Conflict;
-use crate::constraint::{Constraint, ConstraintSet};
 use crate::graph::{Graph, Vertex};
 use crate::instance::{AgentId, Instance};
 use crate::mstar::{MStarConfig, mstar_with};
@@ -251,10 +253,12 @@ pub fn mo_cbs<G: Graph, const N: usize>(
 /// Multi-objective CBS: every cost-unique Pareto-optimal plan of `instance` under the
 /// vector costs `costs`, shared by all agents (see [`mo_cbs`]), searched as `config` says.
 ///
-/// Every cost component should be positive, waits included, as the paper requires: the
-/// search then terminates on every solvable instance. With zero components a returned
-/// [`ParetoOutcome::Complete`] front is still exact, but the search may not end on its
-/// own. Sums must fit in `u32`.
+/// Cost components may be zero. If every one is positive, waits included, as the paper
+/// requires, the search terminates on every solvable instance. A wait that is free in some
+/// objective no longer keeps an agent waiting forever for another one parked at its goal:
+/// such target conflicts are split by target reasoning. Beyond that, zero components may
+/// still keep the search from ending on its own, while a returned
+/// [`ParetoOutcome::Complete`] front is still exact. Sums must fit in `u32`.
 ///
 /// `budget` is asked before every high-level expansion, before every root of plain
 /// MO-CBS, and inside the low level, before its first expansion and every 256 after; a
@@ -343,7 +347,7 @@ struct Interrupted;
 /// of each agent it replans.
 struct Child<const N: usize> {
     /// The parent's constraints plus the new one.
-    constraints: Vec<Constraint>,
+    constraints: Vec<Restriction>,
     /// The replanned agents with their Pareto sets under [`Child::constraints`]; none
     /// empty.
     replanned: Vec<(AgentId, ParetoSet<N>)>,
@@ -543,7 +547,7 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
     fn child(
         &self,
         node: &Node<N>,
-        constraint: Constraint,
+        constraint: Restriction,
     ) -> Result<Option<Child<N>>, Interrupted> {
         let mut constraints = node.constraints.clone();
         constraints.push(constraint);
@@ -568,7 +572,7 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
     fn replan(
         &self,
         agent: AgentId,
-        constraints: &[Constraint],
+        constraints: &[Restriction],
     ) -> Result<ParetoSet<N>, Interrupted> {
         let costs = |from, to| (self.costs)(agent, from, to);
         let problem = Problem {
@@ -578,7 +582,7 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
             heuristic: &self.heuristics[agent],
             low_level: self.config.low_level,
         };
-        let set = ConstraintSet::for_agent(agent, constraints);
+        let set = Restriction::set_for(agent, constraints);
         let paths = pareto_paths(&problem, &set, &mut || self.is_exhausted()).ok_or(Interrupted)?;
 
         Ok(paths

@@ -346,3 +346,46 @@ fn exact_expansion_budget_completes() {
         assert_eq!(short.outcome, ParetoOutcome::LimitReached, "{config:?}");
     }
 }
+
+/// Issue #61: agent 1 sits at its goal under agent 0's only way through, and a wait is
+/// free in one objective. Split as an ordinary conflict, agent 0 would wait one step
+/// longer in each generation, a branch whose moves never grow and so never get filtered.
+/// Target reasoning ends it, in either objective order and every configuration.
+#[test]
+fn free_waits_at_a_parked_goal_complete() {
+    let grid = Grid::parse(&["@@.@@", "....."]);
+    let agents = vec![Agent { start: 5, goal: 9 }, Agent { start: 7, goal: 7 }];
+    let instance = Instance::new(grid.clone(), agents.clone()).expect("valid");
+    let moves = |from: Vertex, to: Vertex| u32::from(from != to);
+    let time_moves = |from: Vertex, to: Vertex| [1, moves(from, to)];
+    let moves_time = |from: Vertex, to: Vertex| [moves(from, to), 1];
+
+    let configs = [
+        MoCbsConfig::plain(),
+        MoCbsConfig::tree_by_tree(),
+        MoCbsConfig::improved(),
+        MoCbsConfig {
+            low_level: LowLevel::NamoaDr,
+            ..MoCbsConfig::improved()
+        },
+        MoCbsConfig {
+            splitting: Splitting::Standard,
+            ..MoCbsConfig::improved()
+        },
+    ];
+    for config in configs {
+        let first = mo_cbs_with(&instance, &time_moves, config, Limits::expansions(1_000));
+        let second = mo_cbs_with(&instance, &moves_time, config, Limits::expansions(1_000));
+
+        assert_eq!(first.outcome, ParetoOutcome::Complete, "{config:?}");
+        assert_eq!(second.outcome, ParetoOutcome::Complete, "{config:?}");
+        let costs = |front: &[mapf_search::ParetoSolution<2>]| -> Vec<[u32; 2]> {
+            front.iter().map(|plan| plan.cost).collect()
+        };
+        assert_eq!(costs(&first.front), [[7, 6]]);
+        assert_eq!(costs(&second.front), [[6, 7]]);
+        for plan in first.front.iter().chain(&second.front) {
+            assert_valid_plan(&grid, &agents, &plan.paths);
+        }
+    }
+}

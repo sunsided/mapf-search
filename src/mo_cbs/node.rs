@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use multiobjective_search::add;
 
 use super::Child;
-use crate::constraint::Constraint;
+use super::split::Restriction;
 use crate::graph::Vertex;
 
 /// A shared path with its cost vector.
@@ -22,7 +22,7 @@ pub(super) type ParetoSet<const N: usize> = Rc<[PricedPath<N>]>;
 #[derive(Clone)]
 pub(super) struct Node<const N: usize> {
     /// All constraints on the way from the root, on any agent.
-    pub(super) constraints: Vec<Constraint>,
+    pub(super) constraints: Vec<Restriction>,
     /// One path per agent, Pareto-optimal under its constraints. Shared with the parent
     /// where the agent was not replanned.
     pub(super) paths: Vec<Rc<[Vertex]>>,
@@ -40,7 +40,7 @@ pub(super) struct Node<const N: usize> {
 impl<const N: usize> Node<N> {
     /// A node of `paths` with their `costs` under `constraints`, taken from `pareto`.
     pub(super) fn new(
-        constraints: Vec<Constraint>,
+        constraints: Vec<Restriction>,
         paths: Vec<Rc<[Vertex]>>,
         costs: Vec<[u32; N]>,
         pareto: Vec<ParetoSet<N>>,
@@ -61,7 +61,7 @@ impl<const N: usize> Node<N> {
 /// in mixed-radix order (the last agent's choice varies fastest).
 pub(super) struct Combinations<const N: usize> {
     /// The constraints of every node.
-    constraints: Vec<Constraint>,
+    constraints: Vec<Restriction>,
     /// The Pareto set of each agent, recorded in every node.
     pareto: Vec<ParetoSet<N>>,
     /// The paths to choose from, per agent. None is empty.
@@ -99,7 +99,7 @@ impl<const N: usize> Combinations<N> {
 
     /// The combinations of `choices`, each node under `constraints`.
     fn new(
-        constraints: Vec<Constraint>,
+        constraints: Vec<Restriction>,
         pareto: Vec<ParetoSet<N>>,
         choices: Vec<ParetoSet<N>>,
     ) -> Self {
