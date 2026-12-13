@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5](https://github.com/sunsided/mapf-search/compare/v0.6.4...v0.6.5) - 2026-12-13
+
+### Changed
+
+- Split MO-CBS target conflicts so free waits end the search
+
 ## [0.6.4](https://github.com/sunsided/mapf-search/compare/v0.6.3...v0.6.4) - 2026-12-12
 
 ### Fixed
