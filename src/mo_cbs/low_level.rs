@@ -3,10 +3,13 @@
 //! on the agent's time-expanded graph ([`SpaceTime`]): NAMOA*dr-st and BOA*-st in the
 //! paper's terms.
 //!
-//! States are `(vertex, time)`. A step from `(u, t)` to `(v, t + 1)` costs
+//! States are `(vertex, time, away)`. A step from `(u, t)` to `(v, t + 1)` costs
 //! `costs(u, v)`, a wait `costs(u, u)`. A state at the goal from the time no constraint
 //! forbids the goal any more on is a goal: the agent stays there for free (goal-stay), so
-//! such labels end their path and are not expanded.
+//! such labels end their path and are not expanded. `away` records whether the path has
+//! been off the goal at some time from [`ConstraintSet::off_goal_from`] on; a goal needs
+//! it, so that a later final arrival means leaving the goal, not waiting on it. Without
+//! that requirement it is always `true`.
 //!
 //! The time-expanded graph is infinite, so successors are cut at the horizon
 //! `latest_step + vertex_count`, as in the single-objective low level. This loses no
@@ -38,8 +41,9 @@ use crate::graph::{Graph, Predecessors, Vertex};
 use crate::instance::Agent;
 use crate::path::{Path, Time};
 
-/// A state of the time-expanded graph: a vertex and the time the agent is there.
-type State = (Vertex, Time);
+/// A state of the time-expanded graph: a vertex, the time the agent is there, and whether
+/// it has been off its goal since it must (see the module docs).
+type State = (Vertex, Time, bool);
 
 /// How many label expansions pass between two questions to the interrupt hook.
 const INTERRUPT_EVERY: u64 = 256;
@@ -152,16 +156,17 @@ pub(super) fn pareto_paths<G: Graph, F: Fn(Vertex, Vertex) -> [u32; N], const N:
 
     let space = SpaceTime::new(graph, costs, agent, constraints, interrupt);
     let earliest_finish = space.earliest_finish;
-    let is_goal = |&(vertex, time): &State| vertex == agent.goal && time >= earliest_finish;
-    let start = (agent.start, 0);
+    let is_goal =
+        |&(vertex, time, away): &State| away && vertex == agent.goal && time >= earliest_finish;
+    let start = (agent.start, 0, space.is_away(false, agent.start, 0));
 
     let paths: Vec<(Vec<State>, [u32; N])> = if N == 2 && low_level == LowLevel::Auto {
-        let bound = |&(vertex, _): &State| heuristic.at(vertex).map(|b| narrow::<N, 2>(&b));
+        let bound = |&(vertex, ..): &State| heuristic.at(vertex).map(|b| narrow::<N, 2>(&b));
         let output = boa_star(&Bi(&space), heuristic_fn(bound), start, is_goal);
 
         unpack(output, |cost| narrow::<2, N>(&cost))
     } else {
-        let bound = |&(vertex, _): &State| heuristic.at(vertex);
+        let bound = |&(vertex, ..): &State| heuristic.at(vertex);
         let output = namoa_star_dr(&space, heuristic_fn(bound), start, is_goal);
 
         unpack(output, |cost| cost)
@@ -173,7 +178,7 @@ pub(super) fn pareto_paths<G: Graph, F: Fn(Vertex, Vertex) -> [u32; N], const N:
 
     let paths = paths
         .into_iter()
-        .map(|(states, cost)| (states.into_iter().map(|(v, _)| v).collect(), cost))
+        .map(|(states, cost)| (states.into_iter().map(|(v, ..)| v).collect(), cost))
         .collect();
 
     Some(paths)
@@ -206,8 +211,12 @@ struct SpaceTime<'a, G, F> {
     costs: &'a F,
     /// The agent's constraints.
     constraints: &'a ConstraintSet,
+    /// The agent's goal.
+    goal: Vertex,
     /// The agent may finish at its goal from this time on.
     earliest_finish: Time,
+    /// The agent must be off its goal at some time from this one on, if at all.
+    off_goal_from: Option<Time>,
     /// No successor is generated at a later time than this.
     horizon: Time,
     /// Asked whether to stop, see the module docs.
@@ -235,7 +244,9 @@ impl<'a, G: Graph, F> SpaceTime<'a, G, F> {
             graph,
             costs,
             constraints,
+            goal: agent.goal,
             earliest_finish: constraints.earliest_finish(agent.goal),
+            off_goal_from: constraints.off_goal_from(),
             horizon: constraints.horizon(graph.vertex_count()),
         }
     }
@@ -245,14 +256,15 @@ impl<G: Graph, F: Fn(Vertex, Vertex) -> [u32; N], const N: usize> MoGraph for Sp
     type State = State;
     type Weight = [u32; N];
 
-    fn successors(&self, &(vertex, time): &State, out: &mut Vec<(State, [u32; N])>) {
+    fn successors(&self, &(vertex, time, away): &State, out: &mut Vec<(State, [u32; N])>) {
         if time >= self.horizon || self.is_interrupted() {
             return;
         }
 
         let mut step = |next: Vertex| {
             if self.constraints.allows(vertex, next, time) {
-                out.push(((next, time + 1), (self.costs)(vertex, next)));
+                let state = (next, time + 1, self.is_away(away, next, time + 1));
+                out.push((state, (self.costs)(vertex, next)));
             }
         };
 
@@ -262,6 +274,13 @@ impl<G: Graph, F: Fn(Vertex, Vertex) -> [u32; N], const N: usize> MoGraph for Sp
 }
 
 impl<G, F> SpaceTime<'_, G, F> {
+    /// The `away` flag of a state at `vertex` at `time` whose predecessor had `away`.
+    fn is_away(&self, away: bool, vertex: Vertex, time: Time) -> bool {
+        away || self
+            .off_goal_from
+            .is_none_or(|from| time >= from && vertex != self.goal)
+    }
+
     /// Counts one expansion and returns `true` if the search must stop: asks the hook on
     /// the first expansion and every [`INTERRUPT_EVERY`] after it.
     fn is_interrupted(&self) -> bool {

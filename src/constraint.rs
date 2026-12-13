@@ -229,6 +229,9 @@ pub struct ConstraintSet {
     /// Vertices forbidden from a time on, forever: where another agent stays for good
     /// ([`ConstraintSet::block_from`]). The earliest such time per vertex.
     blocked_from: BTreeMap<Vertex, Time>,
+    /// The agent's final arrival at its goal must come after this time
+    /// ([`ConstraintSet::finish_after`]).
+    finish_after: Option<Time>,
     /// The latest time step any constraint touches; an edge constraint at `t` touches
     /// `t + 1`, a permanent block touches its first time. `0` while empty.
     latest_step: Time,
@@ -329,6 +332,23 @@ impl ConstraintSet {
         self.latest_step = self.latest_step.max(time);
     }
 
+    /// Requires the agent's final arrival at its goal to come after `time`, without
+    /// forbidding the goal at any time: the length constraint of target reasoning. The
+    /// agent must then be off its goal at some time from `time` on
+    /// ([`ConstraintSet::off_goal_from`]); only the multi-objective low level honours that.
+    #[cfg(feature = "multi-objective")]
+    pub(crate) fn finish_after(&mut self, time: Time) {
+        self.finish_after = Some(self.finish_after.map_or(time, |t| t.max(time)));
+        self.latest_step = self.latest_step.max(time.saturating_add(1));
+    }
+
+    /// The time from which on the agent must be off its goal at least once, if
+    /// [`ConstraintSet::finish_after`] set one.
+    #[cfg(feature = "multi-objective")]
+    pub(crate) fn off_goal_from(&self) -> Option<Time> {
+        self.finish_after
+    }
+
     /// Returns `true` if the agent may move (or wait, when `from == to`) from `from` at
     /// `time` to `to` at `time + 1`.
     #[must_use]
@@ -364,9 +384,14 @@ impl ConstraintSet {
     }
 
     /// The first time an agent may arrive at `goal` for good: one after the latest time
-    /// the goal is forbidden ([`ConstraintSet::blocked_until`]), `0` if never.
+    /// the goal is forbidden ([`ConstraintSet::blocked_until`]), `0` if never, and no
+    /// earlier than [`ConstraintSet::finish_after`] allows.
     pub(crate) fn earliest_finish(&self, goal: Vertex) -> Time {
-        self.blocked_until(goal).map_or(0, |t| t.saturating_add(1))
+        let unblocked = self.blocked_until(goal).map_or(0, |t| t.saturating_add(1));
+
+        let after = self.finish_after.map_or(0, |t| t.saturating_add(1));
+
+        unblocked.max(after)
     }
 
     /// The latest time a search under these constraints on a graph of `vertex_count`
