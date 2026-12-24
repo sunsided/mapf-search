@@ -55,9 +55,9 @@ dependencies = [
 
 [[package]]
 name = "heuristic-search"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6fa2843e32bdc67c7602184e5b3cc736b269831ab1046b2f9f28e5d4ef2f188"
+checksum = "4086584038c5a3a7abb568c1085a07e3def4d4eb99b0da1f297d2656cf2917b7"
 dependencies = [
  "hashbrown",
  "search-core",
@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "mapf-search"
-version = "0.6.2"
+version = "0.6.6"
 dependencies = [
  "heuristic-search",
  "multiobjective-search",
