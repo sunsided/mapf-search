@@ -7,8 +7,8 @@ use criterion::Criterion;
 use mapf_search::{
     AdppConfig, Agent, CbsConfig, Grid, Instance, Limits, Lns2Config, MStarConfig, MapfResult,
     Objective, TaskAgent, TaskInstance, UaInstance, Weight, WhcaConfig, adpp, ca_star, cbs_id,
-    cbs_star, cbs_ta, cbs_with, ecbs, epea, focbs, icts, lacam, lacam_star, lns2, mstar_with, pbs,
-    pbs_lazy, pibt, pibt_turns, rendezvous, whca_star,
+    cbs_star, cbs_ta, cbs_with, ecbs, epea, focbs, gb_lacam, icts, lacam, lacam_star, lns2,
+    mstar_with, pbs, pbs_lazy, pibt, pibt_turns, rendezvous, whca_star,
 };
 
 /// The benchmark instance: eight agents crossing an 8x8 map with a few walls.
@@ -115,10 +115,7 @@ fn bench_cooperative(c: &mut Criterion, instance: &Instance<Grid>, crowded: &Ins
             rendezvous(&column, &grid, 4, budget())
         }),
     ];
-    for (name, solve) in solvers {
-        assert!(solve().solution().is_some(), "{name} solves the benchmark");
-        c.bench_function(name, |b| b.iter(|| black_box(solve())));
-    }
+    bench_solvers(c, &solvers);
 }
 
 /// Benchmarks FOCBS on `idle`, an instance with agents without goals.
@@ -136,6 +133,14 @@ fn with_idle_agents(instance: &Instance<Grid>) -> UaInstance<Grid> {
     UaInstance::new(instance.graph().clone(), assigned.to_vec(), starts).expect("valid")
 }
 
+/// Benchmarks each of the named `solvers`, which must solve its instance.
+fn bench_solvers(c: &mut Criterion, solvers: &[(&str, &dyn Fn() -> MapfResult)]) {
+    for (name, solve) in solvers {
+        assert!(solve().solution().is_some(), "{name} solves the benchmark");
+        c.bench_function(name, |b| b.iter(|| black_box(solve())));
+    }
+}
+
 /// Benchmarks every solver.
 fn main() {
     let instance = instance();
@@ -144,7 +149,7 @@ fn main() {
     let idle = with_idle_agents(&instance);
     let budget = || Limits::expansions(100_000);
     let soc = Objective::SumOfCosts;
-    let solvers: [(&str, &dyn Fn() -> MapfResult); 18] = [
+    let solvers: [(&str, &dyn Fn() -> MapfResult); 19] = [
         ("cbs plain", &|| {
             cbs_with(&instance, CbsConfig::plain(soc), budget())
         }),
@@ -165,6 +170,7 @@ fn main() {
         ("pibt", &|| pibt(&instance, budget())),
         ("lacam", &|| lacam(&instance, budget())),
         ("lacam_star", &|| lacam_star(&instance, budget())),
+        ("gb_lacam", &|| gb_lacam(&instance, budget())),
         ("icts", &|| icts(&instance, soc, budget())),
         ("epea", &|| epea(&instance, soc, budget())),
         ("mstar basic", &|| {
@@ -193,10 +199,7 @@ fn main() {
 
     // Basic M* takes about 0.3 s per run; ten samples keep the whole run short.
     let mut c = Criterion::default().sample_size(10).configure_from_args();
-    for (name, solve) in solvers {
-        assert!(solve().solution().is_some(), "{name} solves the benchmark");
-        c.bench_function(name, |b| b.iter(|| black_box(solve())));
-    }
+    bench_solvers(&mut c, &solvers);
 
     bench_focbs(&mut c, &idle);
 

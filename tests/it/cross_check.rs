@@ -166,6 +166,7 @@ proptest! {
             Solver::Pibt(objective),
             Solver::Lacam(objective),
             Solver::LacamStar(objective),
+            Solver::GbLacam(objective),
             Solver::CaStar(objective),
             Solver::Whca(objective),
             Solver::Adpp(objective),

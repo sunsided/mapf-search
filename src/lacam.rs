@@ -18,6 +18,9 @@
 //! first plan, nodes whose `g` plus a lower bound of the rest cannot beat the plan are
 //! dropped; when the stack is empty, the plan is optimal.
 //!
+//! Goal-Branching ([`gb_lacam`], Chang et al. 2026) adds successors in which blocking agents
+//! head for temporary goals, when the search gets stuck ([`branching`]).
+//!
 //! ```mermaid
 //! flowchart TD
 //!     start[node of the start configuration] --> top[look at the top node]
@@ -34,6 +37,7 @@
 //!     pibt -->|new| push[push a new node] --> top
 //! ```
 
+mod branching;
 mod configs;
 mod low;
 mod rows;
@@ -43,6 +47,8 @@ use alloc::vec::Vec;
 
 use heuristic_search::{Budget, Stats};
 
+use self::branching::{Branching, Hold, holders_first};
+pub use self::branching::{GbLacamConfig, TargetRule};
 use self::configs::Configs;
 use self::low::{LowId, LowLevel, Queue};
 use self::rows::Rows;
@@ -89,7 +95,7 @@ use crate::solution::{MapfResult, Outcome, Solution};
 /// # Ok::<(), mapf_search::InstanceError>(())
 /// ```
 pub fn lacam<G: Graph>(instance: &Instance<G>, budget: impl Budget<Stats>) -> MapfResult {
-    search(instance, false, 0, budget)
+    search(instance, false, 0, None, budget)
 }
 
 /// Finds a plan with `LaCAM*`, `LaCAM` that goes on after the first plan, and returns the
@@ -178,7 +184,71 @@ pub fn lacam_star_with<G: Graph>(
     config: LacamStarConfig,
     budget: impl Budget<Stats>,
 ) -> MapfResult {
-    search(instance, true, config.seed, budget)
+    search(instance, true, config.seed, None, budget)
+}
+
+/// Finds a plan with Goal-Branching `LaCAM` ([`branching`]): [`lacam_star`] that gives the
+/// agents in the way temporary goals when it gets stuck. Made for crowded maps with
+/// bottlenecks, where most vertices hold an agent and `LaCAM*` runs in circles.
+///
+/// The outcomes and the counters are those of [`lacam_star`]; an expansion is again one call
+/// of PIBT. Like it, the search is complete and optimal for the sum of loss if it ends
+/// before its budget. Until it gets stuck it does the same as `LaCAM*`, but by default it breaks
+/// ties at random ([`GbLacamConfig::hindrance`]). The first plan can cost more than the one of
+/// `LaCAM*`. Memory grows with the configurations seen and with the distinct temporary goals,
+/// each of which keeps its distance to every vertex.
+///
+/// This is [`gb_lacam_with`] with the settings of the paper ([`GbLacamConfig::default`]).
+///
+/// # Examples
+///
+/// ```
+/// use mapf_search::{Agent, Grid, Instance, Limits, first_conflict, gb_lacam};
+///
+/// // Agents 0 and 2 swap the ends of a corridor with two pockets. Agent 1 rests in one of
+/// // them, so they pass each other at the other one.
+/// let grid = Grid::parse(&[".......", "@.@@@.@"]);
+/// let agents = vec![
+///     Agent { start: grid.vertex(0, 0), goal: grid.vertex(6, 0) },
+///     Agent { start: grid.vertex(1, 1), goal: grid.vertex(1, 1) },
+///     Agent { start: grid.vertex(6, 0), goal: grid.vertex(0, 0) },
+/// ];
+/// let instance = Instance::new(grid, agents)?;
+///
+/// let result = gb_lacam(&instance, Limits::expansions(10_000));
+/// let solution = result.solution().expect("the pockets are enough");
+/// assert_eq!(first_conflict(&solution.paths), None);
+/// # Ok::<(), mapf_search::InstanceError>(())
+/// ```
+pub fn gb_lacam<G: Graph>(instance: &Instance<G>, budget: impl Budget<Stats>) -> MapfResult {
+    gb_lacam_with(instance, GbLacamConfig::default(), budget)
+}
+
+/// [`gb_lacam`] with the settings `config`.
+///
+/// # Examples
+///
+/// ```
+/// use mapf_search::{Agent, GbLacamConfig, Grid, Instance, Limits, Outcome, gb_lacam_with};
+///
+/// let grid = Grid::new(3, 3);
+/// let agents = vec![
+///     Agent { start: grid.vertex(0, 1), goal: grid.vertex(2, 1) },
+///     Agent { start: grid.vertex(1, 0), goal: grid.vertex(1, 2) },
+/// ];
+/// let instance = Instance::new(grid, agents)?;
+///
+/// let config = GbLacamConfig { first_plan: true, ..GbLacamConfig::default() };
+/// let result = gb_lacam_with(&instance, config, Limits::NONE);
+/// assert!(matches!(result.outcome, Outcome::Feasible(_)));
+/// # Ok::<(), mapf_search::InstanceError>(())
+/// ```
+pub fn gb_lacam_with<G: Graph>(
+    instance: &Instance<G>,
+    config: GbLacamConfig,
+    budget: impl Budget<Stats>,
+) -> MapfResult {
+    search(instance, true, config.seed, Some(config), budget)
 }
 
 /// Once `LaCAM*` has a plan, each expansion except at the start node is replaced by a
@@ -187,11 +257,13 @@ pub fn lacam_star_with<G: Graph>(
 /// than random ones.
 const RESTART_ONE_IN: usize = 100;
 
-/// Runs `LaCAM` on `instance`, or `LaCAM*` if `optimize` is set.
+/// Runs `LaCAM` on `instance`, or `LaCAM*` if `optimize` is set, with Goal-Branching if
+/// `branching` is given.
 fn search<G: Graph>(
     instance: &Instance<G>,
     optimize: bool,
     seed: u64,
+    branching: Option<GbLacamConfig>,
     mut budget: impl Budget<Stats>,
 ) -> MapfResult {
     let graph = Successors::new(instance.graph());
@@ -203,25 +275,32 @@ fn search<G: Graph>(
         };
     };
 
+    let agents = instance.agents().len();
+    let mut generator = Generator::new(&graph, &distances, agents);
+    if let Some(config) = &branching {
+        generator = generator.with_ties(config.ties());
+    }
+
     let mut search = Search {
         instance,
         distances: &distances,
-        generator: Generator::new(&graph, &distances, instance.agents().len()),
+        generator,
         fixed: Vec::new(),
         optimize,
         two_way: optimize && (graph.is_undirected() || graph.is_symmetric()),
         nodes: Vec::new(),
-        configs: Configs::new(instance.agents().len()),
-        waiting: Rows::new(instance.agents().len()),
-        orders: Rows::new(instance.agents().len()),
+        configs: Configs::new(agents),
+        waiting: Rows::new(agents),
+        orders: Rows::new(agents),
         low: LowLevel::new(),
         priorities: Priorities::new(start_distance),
         goal: None,
         stats: Stats::default(),
         random: Random::new(seed),
+        branching: branching.map(|config| Branching::new(config, &graph)),
     };
     let start: Vec<Vertex> = instance.agents().iter().map(|agent| agent.start).collect();
-    search.add(&start, None);
+    search.add(&start, None, Vec::new());
     let outcome = search.run(&mut budget);
 
     MapfResult {
@@ -297,8 +376,10 @@ struct Search<'a, G> {
     goal: Option<NodeId>,
     /// Counters reported in [`MapfResult::stats`].
     stats: Stats,
-    /// Decides the restarts of `LaCAM*`.
+    /// Decides the restarts of `LaCAM*` and draws the temporary goals of Goal-Branching.
     random: Random,
+    /// The state of Goal-Branching; `None` without it.
+    branching: Option<Branching<'a>>,
 }
 
 impl<G: Graph> Search<'_, G> {
@@ -310,6 +391,14 @@ impl<G: Graph> Search<'_, G> {
                 self.goal = Some(id);
                 if !self.optimize {
                     break;
+                }
+
+                let stops = self
+                    .branching
+                    .as_ref()
+                    .is_some_and(Branching::stops_at_first_plan);
+                if stops {
+                    return Outcome::Feasible(Solution::new(self.paths_to(id)));
                 }
 
                 continue;
@@ -331,6 +420,10 @@ impl<G: Graph> Search<'_, G> {
                 continue;
             }
 
+            if self.try_branch(id, &mut stack) {
+                continue;
+            }
+
             let Some(low) = self.low.pop(&mut self.nodes[id].queue) else {
                 continue;
             };
@@ -346,10 +439,10 @@ impl<G: Graph> Search<'_, G> {
     }
 
     /// Generates the successor of node `id` with the moves of its low-level node `low`
-    /// fixed and pushes its node on `stack`: a new node, or a known one if it may still
-    /// lead to a cheaper plan. For `LaCAM*`, a known node is first linked to `id` and the
-    /// costs are rewired.
+    /// fixed and pushes its node on `stack`. If the search gets stuck there and
+    /// Goal-Branching has branches to try, node `id` goes on top again.
     fn visit_successor(&mut self, id: NodeId, low: LowId, stack: &mut Vec<NodeId>) {
+        self.aim_at_holds_of(id);
         let order = self.orders.get(id);
         self.low.fixed_moves(low, order, &mut self.fixed);
         let here = self.configs.get(id);
@@ -357,8 +450,21 @@ impl<G: Graph> Search<'_, G> {
             return;
         };
 
-        let Some(known) = self.configs.find(&config) else {
-            let new = self.add(&config, Some(id));
+        let branches = self.fixed.is_empty() && self.queue_branches(id, &config);
+        let holds = self.holds_of(id);
+        self.insert(id, &config, &holds, stack);
+        if branches && config != self.configs.get(id) {
+            stack.push(id);
+        }
+    }
+
+    /// Pushes the node of `config`, a successor of node `id`, on `stack`: a new node that
+    /// inherits `holds`, or a known one if it may still lead to a cheaper plan. For
+    /// `LaCAM*`, a known node is first linked to `id` and the costs are rewired.
+    fn insert(&mut self, id: NodeId, config: &[Vertex], holds: &[Hold], stack: &mut Vec<NodeId>) {
+        let Some(known) = self.configs.find(config) else {
+            let holds = self.inherited(holds, config);
+            let new = self.add(config, Some(id), holds);
             stack.push(new);
             return;
         };
@@ -387,14 +493,16 @@ impl<G: Graph> Search<'_, G> {
             .neighbors(here, |next| self.low.push_child(queue, low, next));
     }
 
-    /// Adds the node of `config`, new, reached from `parent`, and returns its id.
-    fn add(&mut self, config: &[Vertex], parent: Option<NodeId>) -> NodeId {
+    /// Adds the node of `config`, new, reached from `parent`, with the temporary goals
+    /// `holds`, and returns its id.
+    fn add(&mut self, config: &[Vertex], parent: Option<NodeId>, holds: Vec<Hold>) -> NodeId {
         let id = self.configs.add(config);
         if let Some(parent) = parent {
             self.priorities.resume(self.waiting.get(parent));
         }
 
-        let order = self.priorities.update(config, self.instance.agents());
+        let mut order = self.priorities.update(config, self.instance.agents());
+        holders_first(&mut order, &holds);
         self.orders.push(&order);
         self.waiting.push(self.priorities.waiting());
 
@@ -411,6 +519,10 @@ impl<G: Graph> Search<'_, G> {
             if self.two_way {
                 node.neighbors.push(Edge { to: parent, loss });
             }
+        }
+
+        if let Some(branching) = &mut self.branching {
+            branching.add(parent, node.h, holds);
         }
 
         self.nodes.push(node);

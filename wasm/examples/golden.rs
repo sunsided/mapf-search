@@ -5,9 +5,9 @@
 //! and the expected result.
 
 use mapf_search::{
-    AdjacencyList, AdppConfig, Agent, CbsConfig, Grid, Instance, LacamStarConfig, Limits,
-    Lns2Config, MStarConfig, MapfResult, MoCbsConfig, Objective, TaskAgent, TaskInstance,
-    UaInstance, Weight, WhcaConfig,
+    AdjacencyList, AdppConfig, Agent, CbsConfig, GbLacamConfig, Grid, Instance, LacamStarConfig,
+    Limits, Lns2Config, MStarConfig, MapfResult, MoCbsConfig, Objective, TargetRule, TaskAgent,
+    TaskInstance, UaInstance, Weight, WhcaConfig,
 };
 use mapf_search_wasm::output;
 use serde_json::{Value, json};
@@ -106,6 +106,42 @@ fn optimal(cases: &mut Cases, instance: &Instance<Grid>) {
     );
 }
 
+/// Goal-Branching `LaCAM`, by default and with every setting changed.
+fn goal_branching(cases: &mut Cases, instance: &Instance<Grid>) {
+    let limits = Limits::expansions(LIMIT);
+    cases.solver(
+        "gbLacam",
+        json!({}),
+        &mapf_search::gb_lacam(instance, limits),
+    );
+    let config = GbLacamConfig {
+        seed: 7,
+        first_plan: true,
+        stall_after: 2,
+        hold_limit: 5,
+        blockers: 2,
+        targets: 2,
+        rule: TargetRule::Corridor,
+        samples: 4,
+        hindrance: true,
+    };
+    cases.solver(
+        "gbLacam",
+        json!({
+            "seed": 7,
+            "firstPlan": true,
+            "stallAfter": 2,
+            "holdLimit": 5,
+            "blockers": 2,
+            "targets": 2,
+            "rule": "corridor",
+            "samples": 4,
+            "hindrance": true,
+        }),
+        &mapf_search::gb_lacam_with(instance, config, limits),
+    );
+}
+
 /// The solvers without a proof of optimality.
 fn fast(cases: &mut Cases, instance: &Instance<Grid>) {
     let limits = Limits::expansions(LIMIT);
@@ -133,6 +169,7 @@ fn fast(cases: &mut Cases, instance: &Instance<Grid>) {
         json!({ "seed": 7 }),
         &mapf_search::lacam_star_with(instance, LacamStarConfig { seed: 7 }, limits),
     );
+    goal_branching(cases, instance);
     let config = Lns2Config {
         neighborhood_size: 2,
         seed: 3,

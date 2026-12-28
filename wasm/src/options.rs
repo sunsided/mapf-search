@@ -2,8 +2,8 @@
 //! own settings. Unknown names are errors, so that a typo does not go unnoticed.
 
 use mapf_search::{
-    AdppConfig, CbsConfig, CbsHeuristic, Lns2Config, LowLevel, MStarConfig, MoCbsConfig, Objective,
-    Splitting, Weight, WhcaConfig,
+    AdppConfig, CbsConfig, CbsHeuristic, GbLacamConfig, Lns2Config, LowLevel, MStarConfig,
+    MoCbsConfig, Objective, Splitting, TargetRule, Weight, WhcaConfig,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -331,6 +331,70 @@ impl AdppOptions {
             max_delay,
             seed: self.seed,
         })
+    }
+}
+
+/// [`TargetRule`] for serde.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum TargetRuleOption {
+    /// [`TargetRule::Random`].
+    Random,
+    /// [`TargetRule::Corridor`].
+    Corridor,
+}
+
+impl From<TargetRuleOption> for TargetRule {
+    fn from(option: TargetRuleOption) -> Self {
+        match option {
+            TargetRuleOption::Random => Self::Random,
+            TargetRuleOption::Corridor => Self::Corridor,
+        }
+    }
+}
+
+/// The settings of Goal-Branching `LaCAM`. A missing one has its default.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GbLacamOptions {
+    /// See [`GbLacamConfig::seed`].
+    #[serde(default)]
+    seed: u64,
+    /// See [`GbLacamConfig::rule`].
+    rule: Option<TargetRuleOption>,
+    /// See [`GbLacamConfig::first_plan`].
+    first_plan: Option<bool>,
+    /// See [`GbLacamConfig::stall_after`].
+    stall_after: Option<u64>,
+    /// See [`GbLacamConfig::hold_limit`].
+    hold_limit: Option<u32>,
+    /// See [`GbLacamConfig::blockers`].
+    blockers: Option<usize>,
+    /// See [`GbLacamConfig::targets`].
+    targets: Option<usize>,
+    /// See [`GbLacamConfig::samples`].
+    samples: Option<usize>,
+    /// See [`GbLacamConfig::hindrance`].
+    hindrance: Option<bool>,
+}
+
+impl GbLacamOptions {
+    /// The configuration.
+    #[must_use]
+    pub fn config(self) -> GbLacamConfig {
+        let default = GbLacamConfig::default();
+
+        GbLacamConfig {
+            seed: self.seed,
+            rule: self.rule.map_or(default.rule, TargetRule::from),
+            first_plan: self.first_plan.unwrap_or(default.first_plan),
+            stall_after: self.stall_after.unwrap_or(default.stall_after),
+            hold_limit: self.hold_limit.unwrap_or(default.hold_limit),
+            blockers: self.blockers.unwrap_or(default.blockers),
+            targets: self.targets.unwrap_or(default.targets),
+            samples: self.samples.unwrap_or(default.samples),
+            hindrance: self.hindrance.unwrap_or(default.hindrance),
+        }
     }
 }
 

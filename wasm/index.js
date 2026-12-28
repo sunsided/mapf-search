@@ -19,6 +19,7 @@ export {
   epea,
   firstConflict,
   focbs,
+  gbLacam,
   icts,
   impliedConstraints,
   lacam,

@@ -6,7 +6,7 @@
 use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 
 use crate::graph::{Graph, Predecessors, Successors, Vertex};
 use crate::instance::{Agent, AgentId};
@@ -27,6 +27,9 @@ pub(crate) struct Distances {
     predecessors: Predecessors,
     /// One search per agent, indexed by agent.
     tables: Vec<Table>,
+    /// The searches towards other vertices ([`Distances::between`]), indexed by vertex, each
+    /// made when first asked for. Empty until then, since most searches need none.
+    others: OnceCell<Vec<OnceCell<Table>>>,
 }
 
 /// The state of one agent's backward breadth-first search.
@@ -40,6 +43,19 @@ struct Table {
     queue: RefCell<VecDeque<Vertex>>,
 }
 
+impl Table {
+    /// The search towards `goal` on a graph of `vertices` vertices, not run yet.
+    fn new(vertices: usize, goal: Vertex) -> Self {
+        let distance = vec![Cell::new(UNKNOWN); vertices];
+        distance[goal].set(0);
+
+        Self {
+            distance,
+            queue: RefCell::new(VecDeque::from([goal])),
+        }
+    }
+}
+
 impl Distances {
     /// Empty tables for the goals of `agents` on `graph`. Costs `O(V + E)` for the
     /// in-neighbour index and `O(V)` memory per agent; the searches run later.
@@ -47,19 +63,13 @@ impl Distances {
         let predecessors = Predecessors::reverse(graph);
         let tables = agents
             .iter()
-            .map(|agent| {
-                let distance = vec![Cell::new(UNKNOWN); graph.vertex_count()];
-                distance[agent.goal].set(0);
-                Table {
-                    distance,
-                    queue: RefCell::new(VecDeque::from([agent.goal])),
-                }
-            })
+            .map(|agent| Table::new(graph.vertex_count(), agent.goal))
             .collect();
 
         Self {
             predecessors,
             tables,
+            others: OnceCell::new(),
         }
     }
 
@@ -68,7 +78,26 @@ impl Distances {
     /// is exhausted.
     #[inline]
     pub(crate) fn get(&self, agent: AgentId, vertex: Vertex) -> Option<u32> {
-        let table = &self.tables[agent];
+        self.lookup(&self.tables[agent], vertex)
+    }
+
+    /// The distance in edges from `from` to `to`; `None` if `to` is unreachable. Keeps `O(V)`
+    /// memory for each distinct `to`. Never inlined, to keep the callers that rarely need it
+    /// small.
+    #[inline(never)]
+    pub(crate) fn between(&self, from: Vertex, to: Vertex) -> Option<u32> {
+        let vertices = self.predecessors.vertex_count();
+        let others = self
+            .others
+            .get_or_init(|| (0..vertices).map(|_| OnceCell::new()).collect());
+        let table = others[to].get_or_init(|| Table::new(vertices, to));
+
+        self.lookup(table, from)
+    }
+
+    /// The distance of `vertex` in `table`, searched for if not known yet.
+    #[inline]
+    fn lookup(&self, table: &Table, vertex: Vertex) -> Option<u32> {
         let known = table.distance[vertex].get();
         if known != UNKNOWN {
             return Some(known);
@@ -152,6 +181,7 @@ mod tests {
                     eager[vertex],
                     "agent {agent}, {vertex}"
                 );
+                assert_eq!(lazy.between(vertex, goal), eager[vertex]);
             }
         }
     }

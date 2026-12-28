@@ -63,6 +63,7 @@ with gzip.
 | `moCbs`, `moCbsPerAgent` | Multi-objective CBS, 1 to 4 objectives | Pareto front |
 | `ecbs` | Enhanced CBS | at most `weight` times the optimum |
 | `lacamStar` | LaCAM\*: a plan fast, then better ones until the limit | optimal sum of loss if it finishes |
+| `gbLacam` | Goal-Branching LaCAM: `lacamStar` for very crowded maps with bottlenecks | optimal sum of loss if it finishes |
 | `lacam` | LaCAM | complete, no quality guarantee |
 | `pbs`, `pbsLazy`, `lns2` | Priority-based search, MAPF-LNS2 | no guarantee |
 | `pibt`, `pibtTurns` | PIBT, and PIBT for robots that need time to turn | no guarantee |

@@ -6,7 +6,7 @@ use heuristic_search::Limits;
 use mapf_search::{
     AdjacencyList, AdppConfig, Agent, CbsConfig, Graph, Grid, Instance, Lns2Config, MStarConfig,
     MapfResult, Objective, Outcome, Weight, WhcaConfig, adpp, ca_star, cbs_id, cbs_star_with,
-    cbs_with, ecbs, epea, icts, lacam, lacam_star, lns2, mstar_with, pbs, pbs_lazy, pibt,
+    cbs_with, ecbs, epea, gb_lacam, icts, lacam, lacam_star, lns2, mstar_with, pbs, pbs_lazy, pibt,
     rendezvous, whca_star,
 };
 
@@ -46,6 +46,8 @@ pub enum Solver {
     /// `LaCAM*`; complete, optimal for the sum of loss, which is neither objective: no
     /// guarantee for the objective its plans are checked against.
     LacamStar(Objective),
+    /// Goal-Branching `LaCAM` with its default configuration; the guarantees of `LaCAM*`.
+    GbLacam(Objective),
     /// Cooperative A*; no guarantee, incomplete. It optimizes nothing; the objective is the
     /// one its plans are checked against.
     CaStar(Objective),
@@ -71,7 +73,7 @@ impl Solver {
     }
 
     /// Every solver in a representative configuration, for `objective`.
-    pub fn all_for(objective: Objective) -> [Self; 21] {
+    pub fn all_for(objective: Objective) -> [Self; 22] {
         [
             Self::Cbs(CbsConfig::plain(objective)),
             Self::Cbs(CbsConfig::improved(objective)),
@@ -90,6 +92,7 @@ impl Solver {
             Self::Pibt(objective),
             Self::Lacam(objective),
             Self::LacamStar(objective),
+            Self::GbLacam(objective),
             Self::CaStar(objective),
             Self::Whca(objective),
             Self::Adpp(objective),
@@ -121,6 +124,7 @@ impl Solver {
             Self::Pibt(_) => pibt(instance, Limits::expansions(budget.min(500))),
             Self::Lacam(_) => lacam(instance, limits),
             Self::LacamStar(_) => lacam_star(instance, limits),
+            Self::GbLacam(_) => gb_lacam(instance, limits),
             Self::CaStar(_) => ca_star(instance, limits),
             // Like PIBT, WHCA* that has not finished a tiny instance in 500 rounds oscillates.
             Self::Whca(_) => whca_star(
@@ -154,6 +158,7 @@ impl Solver {
             | Self::Pibt(objective)
             | Self::Lacam(objective)
             | Self::LacamStar(objective)
+            | Self::GbLacam(objective)
             | Self::CaStar(objective)
             | Self::Whca(objective)
             | Self::Adpp(objective)
@@ -178,6 +183,7 @@ impl Solver {
             | Self::Pibt(_)
             | Self::Lacam(_)
             | Self::LacamStar(_)
+            | Self::GbLacam(_)
             | Self::CaStar(_)
             | Self::Whca(_)
             | Self::Adpp(_)

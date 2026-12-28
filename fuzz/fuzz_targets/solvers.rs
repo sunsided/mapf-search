@@ -17,10 +17,11 @@
 use libfuzzer_sys::fuzz_target;
 use mapf_search::OrientedGraph as _;
 use mapf_search::{
-    AdppConfig, Agent, CbsConfig, Grid, Heading, Instance, Limits, Lns2Config, MapfResult,
-    Objective, TaskAgent, TaskInstance, UaInstance, Weight, WhcaConfig, adpp, ca_star, cbs, cbs_id,
-    cbs_star, cbs_ta, ecbs, epea, first_conflict, focbs, icts, lacam, lacam_star, lns2, mstar, pbs,
-    pbs_lazy, pibt, pibt_turns, position_at, rendezvous, whca_star,
+    AdppConfig, Agent, CbsConfig, GbLacamConfig, Grid, Heading, Instance, Limits, Lns2Config,
+    MapfResult, Objective, TargetRule, TaskAgent, TaskInstance, UaInstance, Weight, WhcaConfig,
+    adpp, ca_star, cbs, cbs_id, cbs_star, cbs_ta, ecbs, epea, first_conflict, focbs, gb_lacam_with,
+    icts, lacam, lacam_star, lns2, mstar, pbs, pbs_lazy, pibt, pibt_turns, position_at, rendezvous,
+    whca_star,
 };
 
 /// The most columns and rows a fuzzed grid has.
@@ -263,6 +264,22 @@ fuzz_target!(|data: &[u8]| {
     assert_valid(&instance, &pibt(&instance, budget()), "pibt");
     assert_valid(&instance, &lacam(&instance, budget()), "lacam");
     assert_valid(&instance, &lacam_star(&instance, budget()), "lacam_star");
+    let config = GbLacamConfig {
+        seed: u64::from(data[0]),
+        stall_after: u64::from(data[0] % 8),
+        hindrance: data[0] % 2 == 0,
+        rule: if data[0] % 4 < 2 {
+            TargetRule::Random
+        } else {
+            TargetRule::Corridor
+        },
+        ..GbLacamConfig::default()
+    };
+    assert_valid(
+        &instance,
+        &gb_lacam_with(&instance, config, budget()),
+        "gb_lacam",
+    );
     assert_valid(&instance, &ca_star(&instance, budget()), "ca_star");
     let config = WhcaConfig {
         window: 1 + u32::from(data[0] % 4),

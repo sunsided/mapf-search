@@ -3,8 +3,9 @@
 //! conflict-free and within its guarantee over the optimal sum of costs or makespan.
 
 use mapf_search::{
-    Agent, CbsConfig, CbsHeuristic, Grid, Instance, Limits, MStarConfig, Objective, Outcome,
-    Splitting, Vertex, Weight, cbs_star_with, first_conflict, lacam_star,
+    Agent, CbsConfig, CbsHeuristic, GbLacamConfig, Grid, Instance, Limits, MStarConfig, Objective,
+    Outcome, Splitting, TargetRule, Vertex, Weight, cbs_star_with, first_conflict, gb_lacam_with,
+    lacam_star,
 };
 use proptest::prelude::*;
 
@@ -128,6 +129,63 @@ fn check(grid: &Grid, agents: &[Agent], solver: Solver) -> Result<(), TestCaseEr
         (optimum, outcome) => {
             prop_assert!(false, "oracle {optimum:?}, {solver:?}: {outcome:?}");
         }
+    }
+
+    Ok(())
+}
+
+/// Any configuration of Goal-Branching `LaCAM` that goes on after the first plan, with limits
+/// small enough to matter on tiny instances.
+fn gb_lacam_config() -> impl Strategy<Value = GbLacamConfig> {
+    let rule = prop_oneof![Just(TargetRule::Random), Just(TargetRule::Corridor)];
+
+    (
+        any::<u64>(),
+        0..4_u64,
+        0..6_u32,
+        1..4_usize,
+        any::<bool>(),
+        rule,
+    )
+        .prop_map(
+            |(seed, stall_after, hold_limit, count, hindrance, rule)| GbLacamConfig {
+                seed,
+                stall_after,
+                hold_limit,
+                blockers: count,
+                targets: count,
+                samples: 2 * count,
+                hindrance,
+                rule,
+                first_plan: false,
+            },
+        )
+}
+
+/// Checks the outcome of a solver that minimizes the sum of loss against the oracle: a
+/// `Solved` plan is optimal, a `Feasible` one valid and no cheaper, and only an unsolvable
+/// instance is `Unsolvable`.
+fn check_loss(
+    grid: &Grid,
+    agents: &[Agent],
+    solve: impl Fn(&Instance<Grid>) -> Outcome,
+) -> Result<(), TestCaseError> {
+    let optimum = optimal_loss(grid, agents);
+    let instance = Instance::new(grid.clone(), agents.to_vec()).expect("valid by construction");
+    let outcome = solve(&instance);
+    if let Outcome::Solved(solution) | Outcome::Feasible(solution) = &outcome {
+        assert_valid_plan(grid, agents, &solution.paths);
+    }
+
+    match (optimum, outcome) {
+        (Some(optimum), Outcome::Solved(solution)) => {
+            prop_assert_eq!(plan_loss(agents, &solution.paths), optimum);
+        }
+        (Some(optimum), Outcome::Feasible(solution)) => {
+            prop_assert!(plan_loss(agents, &solution.paths) >= optimum);
+        }
+        (Some(_), Outcome::LimitReached) | (None, Outcome::Unsolvable | Outcome::LimitReached) => {}
+        (optimum, outcome) => prop_assert!(false, "oracle {optimum:?}: {outcome:?}"),
     }
 
     Ok(())
@@ -306,18 +364,25 @@ proptest! {
     /// lower sum of loss.
     #[test]
     fn lacam_star_is_loss_optimal((grid, agents) in instance()) {
-        let optimum = optimal_loss(&grid, &agents);
-        let instance = Instance::new(grid, agents.clone()).expect("valid by construction");
-        match (optimum, lacam_star(&instance, Limits::expansions(SOLVABLE_BUDGET)).outcome) {
-            (Some(optimum), Outcome::Solved(solution)) => {
-                prop_assert_eq!(plan_loss(&agents, &solution.paths), optimum);
-            }
-            (Some(optimum), Outcome::Feasible(solution)) => {
-                prop_assert!(plan_loss(&agents, &solution.paths) >= optimum);
-            }
-            (Some(_), Outcome::LimitReached) | (None, Outcome::Unsolvable | Outcome::LimitReached) => {}
-            (optimum, outcome) => prop_assert!(false, "oracle {optimum:?}: {outcome:?}"),
-        }
+        check_loss(&grid, &agents, |instance| {
+            lacam_star(instance, Limits::expansions(SOLVABLE_BUDGET)).outcome
+        })?;
+    }
+
+    /// Goal-Branching `LaCAM` plans are valid and no cheaper than the optimum, and it claims
+    /// `Unsolvable` only on unsolvable instances.
+    #[test]
+    fn gb_lacam_plans_are_valid((grid, agents) in instance(), objective in objective()) {
+        check(&grid, &agents, Solver::GbLacam(objective))?;
+    }
+
+    /// Goal-Branching `LaCAM` keeps the guarantees of `LaCAM*` in every configuration, also
+    /// when it stalls at every node.
+    #[test]
+    fn gb_lacam_is_loss_optimal((grid, agents) in instance(), config in gb_lacam_config()) {
+        check_loss(&grid, &agents, |instance| {
+            gb_lacam_with(instance, config, Limits::expansions(SOLVABLE_BUDGET)).outcome
+        })?;
     }
 
     /// CA* plans are valid and no cheaper than the optimum; CA* may give up.
