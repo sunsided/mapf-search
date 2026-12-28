@@ -29,6 +29,7 @@
 mod cardinal;
 mod cover;
 mod heuristic;
+mod merge;
 mod pairs;
 mod ta;
 mod ua;
@@ -44,6 +45,8 @@ use heuristic_search::{Budget, Stats};
 
 use self::cardinal::{Cardinality, cardinality, forced};
 use self::heuristic::PairKey;
+use self::merge::{Partition, Stop};
+pub use self::merge::{cbs_star, cbs_star_with};
 pub use self::ta::{cbs_ta, cbs_ta_with};
 pub use self::ua::{UaOutcome, UaResult, UaSolution, focbs, focbs_with};
 use crate::assignment::{Assignment, Ranked};
@@ -341,6 +344,9 @@ struct Node {
     conflicts: Vec<Conflict>,
     /// The heuristic value ([`CbsConfig::heuristic`]); `0` if off.
     heuristic: u32,
+    /// The conflicts split on the way from the root; empty unless the search merges groups
+    /// ([`Partition::merges`]).
+    splits: Vec<Conflict>,
 }
 
 /// An open-list entry: a node and its order key.
@@ -393,6 +399,8 @@ struct Search<'a, G> {
     /// FOCBS's agents without goals, routed around every conflict-free node; `None` for
     /// CBS and CBS-TA.
     unassigned: Option<ua::Unassigned>,
+    /// Which agents are planned together: none for CBS, CBS-TA and FOCBS.
+    partition: Partition,
     /// What the search minimizes and how.
     config: CbsConfig,
     /// The open nodes.
@@ -432,6 +440,7 @@ impl<'a, G: Graph> Search<'a, G> {
     ) -> Self {
         Self {
             graph,
+            partition: Partition::singletons(starts.len()),
             starts,
             distances,
             goals,
@@ -473,14 +482,16 @@ impl<'a, G: Graph> Search<'a, G> {
 
             let Some(conflict) = node.conflict else {
                 match self.route_unassigned(&node) {
-                    Some(blockers) => self.expand_blockers(&node, &blockers),
+                    Some(blockers) => self.expand_blockers(&node, &blockers, budget),
                     None => return Outcome::Solved(Solution::new(node.paths)),
                 }
 
                 continue;
             };
 
-            self.expand(node, conflict);
+            if let Err(stop) = self.expand(node, conflict, budget) {
+                return stop.into();
+            }
         }
 
         Outcome::Unsolvable
@@ -511,15 +522,20 @@ impl<'a, G: Graph> Search<'a, G> {
         }
     }
 
-    /// The root node of `tree`: every agent planned without constraints, avoiding the
-    /// earlier agents' paths if [`CbsConfig::conflict_avoidance`] is on. `None` if one of
-    /// them has no path.
+    /// The root node of `tree`: the known plans of the merged groups, then every other agent
+    /// planned without constraints, avoiding the paths so far if
+    /// [`CbsConfig::conflict_avoidance`] is on. `None` if one of them has no path.
     fn root(&self, tree: usize) -> Option<Node> {
         let agents = self.starts.len();
-        let mut paths = Vec::with_capacity(agents);
-        for agent in 0..agents {
-            let path = self.replan(tree, agent, &[], &paths)?;
-            paths.push(path);
+        let mut paths: Vec<Path> = vec![Vec::new(); agents];
+        for (group, plan) in self.partition.plans() {
+            for (&agent, path) in group.iter().zip(plan) {
+                paths[agent].clone_from(path);
+            }
+        }
+
+        for agent in (0..agents).filter(|&agent| self.partition.is_single(agent)) {
+            paths[agent] = self.replan(tree, agent, &[], &paths)?;
         }
 
         let found = conflicts(&paths);
@@ -539,30 +555,52 @@ impl<'a, G: Graph> Search<'a, G> {
         &self.distances[self.trees[tree][agent]]
     }
 
-    /// Splits `conflict` of `parent`: bypasses it if a child allows, else opens the
+    /// Splits `conflict` of `parent`: bypasses it if a child allows, merges the groups of
+    /// its agents if the search does that and they are in a joint loop, else opens the
     /// children that have a path.
-    fn expand(&mut self, parent: Node, conflict: Conflict) {
+    ///
+    /// # Errors
+    ///
+    /// The reason to end the run, if a joint search gives one; never without merged groups.
+    fn expand(
+        &mut self,
+        parent: Node,
+        conflict: Conflict,
+        budget: &mut impl Budget<Stats>,
+    ) -> Result<(), Stop> {
         self.stats.expanded += 1;
 
-        let children: Vec<Child> = self
-            .split(&parent, conflict)
-            .into_iter()
-            .filter_map(|constraint| self.child(&parent, constraint))
-            .collect();
+        let mut children: Vec<Child> = Vec::with_capacity(2);
+        for constraint in self.split(&parent, conflict) {
+            children.extend(self.child(&parent, constraint, budget)?);
+        }
 
         if self.config.bypass {
-            if let Some(child) = children.iter().find(|child| is_bypass(&parent, child)) {
+            if let Some(child) = children.iter().find(|child| self.is_bypass(&parent, child)) {
                 if let Some(adopted) = self.adopt(parent, child) {
                     self.push(adopted);
                 }
 
-                return;
+                return Ok(());
+            }
+        }
+
+        if self.partition.merges {
+            if !children.is_empty() && self.is_joint_loop(&parent, &conflict) {
+                return self.merge_and_restart(parent.tree, &conflict, budget);
+            }
+
+            for child in &mut children {
+                child.node.splits.clone_from(&parent.splits);
+                child.node.splits.push(conflict);
             }
         }
 
         for child in children {
             self.push(child.node);
         }
+
+        Ok(())
     }
 
     /// The constraints of the two children that split `conflict` of `parent`.
@@ -583,7 +621,12 @@ impl<'a, G: Graph> Search<'a, G> {
         }
 
         let found = update_conflicts(&parent.conflicts, &paths, &child.replanned);
-        self.node(parent.tree, parent.constraints, paths, found, parent.mdds)
+        let node = self.node(parent.tree, parent.constraints, paths, found, parent.mdds)?;
+
+        Some(Node {
+            splits: parent.splits,
+            ..node
+        })
     }
 
     /// The child of `parent` with `constraint` added, or `None` if an agent it replans has
@@ -591,29 +634,69 @@ impl<'a, G: Graph> Search<'a, G> {
     ///
     /// A negative constraint replans its agent. A positive one keeps its agent's path,
     /// which takes part in the conflict and so meets it, and replans every other agent whose
-    /// path breaks what it implies for them.
-    fn child(&self, parent: &Node, constraint: Constraint) -> Option<Child> {
+    /// path breaks what it implies for them. A merged group is replanned as a whole.
+    ///
+    /// # Errors
+    ///
+    /// [`Stop::LimitReached`] if `budget` stopped a joint search; never without merged groups.
+    fn child(
+        &mut self,
+        parent: &Node,
+        constraint: Constraint,
+        budget: &mut impl Budget<Stats>,
+    ) -> Result<Option<Child>, Stop> {
         let mut constraints = parent.constraints.clone();
         constraints.push(constraint);
 
-        let replanned = constraint.affected(&parent.paths);
+        let affected = constraint.affected(&parent.paths);
+        let groups: Vec<Vec<AgentId>> = self
+            .partition
+            .closure(&affected)
+            .into_iter()
+            .map(<[AgentId]>::to_vec)
+            .collect();
         let mut paths = parent.paths.clone();
         let mut mdds = parent.mdds.clone();
-        for &agent in &replanned {
-            paths[agent] = self.replan(parent.tree, agent, &constraints, &paths)?;
-            mdds[agent] = None;
+        for group in &groups {
+            let plan = match group[..] {
+                [agent] => self
+                    .replan(parent.tree, agent, &constraints, &paths)
+                    .map(|path| vec![path]),
+                _ => self.replan_group(parent.tree, group, &constraints, budget)?,
+            };
+            let Some(plan) = plan else {
+                return Ok(None);
+            };
+
+            for (&agent, path) in group.iter().zip(plan) {
+                paths[agent] = path;
+                mdds[agent] = None;
+            }
         }
 
         mdds[constraint.agent()] = None;
+        let replanned = groups.concat();
         let found = update_conflicts(&parent.conflicts, &paths, &replanned);
-        let node = self.node(parent.tree, constraints, paths, found, mdds)?;
+        let node = self.node(parent.tree, constraints, paths, found, mdds);
 
-        Some(Child { node, replanned })
+        Ok(node.map(|node| Child { node, replanned }))
+    }
+
+    /// Returns `true` if `child` may lend its replanned paths to `parent`: each group costs
+    /// the same as in the parent, so it is still optimal under the parent's constraints, and
+    /// there are strictly fewer conflicts.
+    fn is_bypass(&self, parent: &Node, child: &Child) -> bool {
+        let same_cost = child.replanned.iter().all(|&agent| {
+            self.group_cost(agent, &child.node.paths) == self.group_cost(agent, &parent.paths)
+        });
+
+        same_cost && child.node.conflicts.len() < parent.conflicts.len()
     }
 
     /// The cheapest path of `agent` in `tree` under those of `constraints` that name it;
     /// with [`CbsConfig::conflict_avoidance`], one with the fewest conflicts with `paths`
-    /// (indexed by agent; may be a prefix, and may include `agent`) among the cheapest.
+    /// (indexed by agent; empty where not planned yet, and may include `agent`) among the
+    /// cheapest.
     fn replan(
         &self,
         tree: usize,
@@ -663,10 +746,12 @@ impl<'a, G: Graph> Search<'a, G> {
             constraints,
             paths,
             mdds,
+            splits: Vec::new(),
         })
     }
 
-    /// Builds the missing MDDs of the agents in `found`, in `tree`.
+    /// Builds the missing MDDs of the agents in `found`, in `tree`. An agent of a merged group
+    /// gets none: its path need not be a cheapest one of its own.
     fn fill_mdds(
         &self,
         tree: usize,
@@ -678,7 +763,7 @@ impl<'a, G: Graph> Search<'a, G> {
         for conflict in found {
             let (a, b) = conflict.agents();
             for agent in [a, b] {
-                if mdds[agent].is_some() {
+                if mdds[agent].is_some() || !self.partition.is_single(agent) {
                     continue;
                 }
 
@@ -732,18 +817,6 @@ struct Child {
     node: Node,
     /// The agents whose paths were replanned for the child's new constraint.
     replanned: Vec<AgentId>,
-}
-
-/// Returns `true` if `child` may lend its replanned paths to `parent`: each costs the same
-/// as the parent's, so it is still optimal under the parent's constraints, and there are
-/// strictly fewer conflicts.
-fn is_bypass(parent: &Node, child: &Child) -> bool {
-    let same_cost = child
-        .replanned
-        .iter()
-        .all(|&agent| path_cost(&child.node.paths[agent]) == path_cost(&parent.paths[agent]));
-
-    same_cost && child.node.conflicts.len() < parent.conflicts.len()
 }
 
 /// Which agent of `conflict` disjoint splitting constrains: `1` (the second) if only that
@@ -854,7 +927,10 @@ mod tests {
         let root = search.root(0).expect("reachable");
         let conflict = root.conflict.expect("the diagonal paths meet");
 
-        search.expand(root, conflict);
+        let mut unlimited = heuristic_search::Limits::NONE;
+        search
+            .expand(root, conflict, &mut unlimited)
+            .expect("no joint search");
         let Entry { node, .. } = search.open.pop().expect("the adopted node");
 
         assert!(search.open.is_empty(), "no children were opened");

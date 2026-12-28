@@ -61,6 +61,9 @@ mapf-search = "0.1"
   bypass, the CG, DG and WDG heuristics, a conflict avoidance table and disjoint
   splitting (with positive constraints), each switchable (`cbs`, `cbs_with`,
   `CbsConfig`)
+- CBS\*, CBS that terminates on every instance: agents whose conflict the search can only
+  delay merge into a group that is planned jointly; optimal, proves unsolvability, with
+  every improvement of CBS (`cbs_star`, `cbs_star_with`)
 - CBS-TA, conflict-based search with task assignment: each agent has candidate goals, and
   the plan is optimal over all assignments, for sum of costs or makespan (`cbs_ta`,
   `cbs_ta_with`, `TaskInstance`)

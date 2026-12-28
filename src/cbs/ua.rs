@@ -204,7 +204,12 @@ impl<G: Graph> Search<'_, G> {
     ///
     /// Every blocker is a reservation of a path of `parent`, which satisfies its
     /// constraints, so none is forbidden already.
-    pub(super) fn expand_blockers(&mut self, parent: &Node, blockers: &[Blocker]) {
+    pub(super) fn expand_blockers(
+        &mut self,
+        parent: &Node,
+        blockers: &[Blocker],
+        budget: &mut impl Budget<Stats>,
+    ) {
         self.stats.expanded += 1;
 
         for constraint in blockers.iter().map(|&blocker| releasing(blocker)) {
@@ -212,7 +217,8 @@ impl<G: Graph> Search<'_, G> {
                 !parent.constraints.contains(&constraint),
                 "a blocker is a reservation the node allows"
             );
-            if let Some(child) = self.child(parent, constraint) {
+            let child = self.child(parent, constraint, budget);
+            if let Some(child) = child.expect("FOCBS merges no groups") {
                 self.push(child.node);
             }
         }

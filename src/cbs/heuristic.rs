@@ -46,7 +46,9 @@ impl<G: Graph> Search<'_, G> {
         classes: &[Cardinality],
         mdds: &[Option<Rc<Mdd>>],
     ) -> Option<u32> {
-        let pairs = conflicting_pairs(found, classes);
+        let mut pairs = conflicting_pairs(found, classes);
+        // An agent of a merged group has no MDD: its own cost may fall while the group's rises.
+        pairs.retain(|&((a, b), _)| mdds[a].is_some() && mdds[b].is_some());
 
         match self.config.effective_heuristic() {
             CbsHeuristic::None => Some(0),
@@ -220,7 +222,10 @@ mod tests {
 
             nodes.push(node.clone());
             if let Some(conflict) = node.conflict {
-                search.expand(node, conflict);
+                let mut unlimited = Limits::NONE;
+                search
+                    .expand(node, conflict, &mut unlimited)
+                    .expect("no joint search");
             }
         }
 

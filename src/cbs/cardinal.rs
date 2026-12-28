@@ -24,12 +24,14 @@ pub(super) enum Cardinality {
 }
 
 /// The cardinality of `conflict`, given the MDD of each of its two agents at its current
-/// cost.
-///
-/// # Panics
-///
-/// Panics if an involved agent has no MDD in `mdds`.
+/// cost. Non-cardinal if one of them has none, because it belongs to a merged group: nothing
+/// is known about the cost then.
 pub(super) fn cardinality(conflict: &Conflict, mdds: &[Option<Rc<Mdd>>]) -> Cardinality {
+    let (a, b) = conflict.agents();
+    if mdds[a].is_none() || mdds[b].is_none() {
+        return Cardinality::NonCardinal;
+    }
+
     match forced(conflict, mdds) {
         [true, true] => Cardinality::Cardinal,
         [false, false] => Cardinality::NonCardinal,

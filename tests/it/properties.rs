@@ -4,7 +4,7 @@
 
 use mapf_search::{
     Agent, CbsConfig, CbsHeuristic, Grid, Instance, Limits, MStarConfig, Objective, Outcome,
-    Splitting, Vertex, Weight, first_conflict, lacam_star,
+    Splitting, Vertex, Weight, cbs_star_with, first_conflict, lacam_star,
 };
 use proptest::prelude::*;
 
@@ -61,6 +61,30 @@ pub(crate) fn instance() -> impl Strategy<Value = (Grid, Vec<Agent>)> {
 /// Either objective.
 fn objective() -> impl Strategy<Value = Objective> {
     prop::sample::select(vec![Objective::SumOfCosts, Objective::Makespan])
+}
+
+/// Any CBS configuration.
+fn config() -> impl Strategy<Value = CbsConfig> {
+    let splitting = prop::sample::select(vec![Splitting::Standard, Splitting::Disjoint]);
+    let heuristic = prop::sample::select(vec![
+        CbsHeuristic::None,
+        CbsHeuristic::Cg,
+        CbsHeuristic::Dg,
+        CbsHeuristic::Wdg,
+    ]);
+
+    (objective(), splitting, heuristic, any::<[bool; 3]>()).prop_map(
+        |(objective, splitting, heuristic, [prioritize_conflicts, bypass, conflict_avoidance])| {
+            CbsConfig {
+                objective,
+                prioritize_conflicts,
+                bypass,
+                splitting,
+                heuristic,
+                conflict_avoidance,
+            }
+        },
+    )
 }
 
 /// A `width` by `height` grid with the cells marked in `blocked` (row-major) blocked.
@@ -207,6 +231,24 @@ proptest! {
             mapf_search::cbs_id_par(&instance, config, limits, threads),
             mapf_search::cbs_id(&instance, config, limits)
         );
+    }
+
+    /// CBS* without a budget decides every instance as the oracle does, in every
+    /// configuration: it terminates, and it proves each unsolvable instance unsolvable.
+    #[test]
+    fn cbs_star_decides_every_instance((grid, agents) in instance(), config in config()) {
+        let optimum = optimal_cost(&grid, &agents, config.objective);
+        let instance = Instance::new(grid.clone(), agents.clone()).expect("valid by construction");
+
+        match (optimum, cbs_star_with(&instance, config, Limits::NONE).outcome) {
+            (Some(optimum), Outcome::Solved(solution)) => {
+                assert_valid_plan(&grid, &agents, &solution.paths);
+                prop_assert_eq!(first_conflict(&solution.paths), None);
+                prop_assert_eq!(solution.cost(config.objective), optimum);
+            }
+            (None, Outcome::Unsolvable) => {}
+            (optimum, outcome) => prop_assert!(false, "oracle {optimum:?}: {outcome:?}"),
+        }
     }
 
     /// ICTS agrees with the oracle, for both objectives.

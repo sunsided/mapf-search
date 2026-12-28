@@ -28,13 +28,13 @@ pub(crate) struct ConflictTable {
 
 impl ConflictTable {
     /// The table of every path in `paths`, indexed by agent, except that of `agent`.
-    /// `paths` may be a prefix of the agents.
+    /// An empty path stands for an agent that is not planned yet, and is skipped.
     pub(crate) fn without(paths: &[Path], agent: AgentId) -> Self {
         let mut table = Self::default();
         for (_, path) in paths
             .iter()
             .enumerate()
-            .filter(|&(other, _)| other != agent)
+            .filter(|&(other, path)| other != agent && !path.is_empty())
         {
             table.add(path);
         }

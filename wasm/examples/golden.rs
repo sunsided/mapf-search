@@ -83,6 +83,11 @@ fn optimal(cases: &mut Cases, instance: &Instance<Grid>) {
         &mapf_search::cbs_with(instance, plain, limits),
     );
     cases.solver(
+        "cbsStar",
+        json!({}),
+        &mapf_search::cbs_star(instance, sum, limits),
+    );
+    cases.solver(
         "cbsId",
         json!({}),
         &mapf_search::cbs_id(instance, CbsConfig::improved(sum), limits),
