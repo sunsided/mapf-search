@@ -743,7 +743,7 @@ mod tests {
     //! Unit tests for the front's Filter and Update.
 
     use super::*;
-    use crate::graph::AdjacencyList;
+    use crate::graph::{AdjacencyList, Grid};
     use crate::instance::Agent;
 
     /// Update drops a recorded solution that a later one dominates, and Filter then drops
@@ -777,5 +777,26 @@ mod tests {
         assert!(search.is_filtered(&[2, 2]));
         assert!(search.is_filtered(&[3, 4]));
         assert!(!search.is_filtered(&[1, 4]));
+    }
+
+    /// A joint loop is also found between a merged group and another agent: the repeated
+    /// configuration covers every agent of both groups. Two agents swap past a third one at
+    /// one passing place, waits are free in one objective and no budget stops the search.
+    #[test]
+    fn merges_a_group_with_a_third_agent() {
+        let grid = Grid::parse(&[".....", "@@.@@"]);
+        let agents = [(0, 4), (2, 2), (4, 0)]
+            .map(|(start, goal)| Agent { start, goal })
+            .to_vec();
+        let instance = Instance::new(grid, agents).expect("valid");
+        let costs = |_: AgentId, from: Vertex, to: Vertex| [1, u32::from(from != to)];
+
+        for config in [MoCbsConfig::plain(), MoCbsConfig::tree_by_tree()] {
+            let mut unlimited = |_: &Stats| false;
+            let mut search = Search::new(&instance, &costs, config, &mut unlimited);
+
+            assert_eq!(search.run(), ParetoOutcome::Complete);
+            assert_eq!(search.partition.group(0), [0, 1, 2]);
+        }
     }
 }

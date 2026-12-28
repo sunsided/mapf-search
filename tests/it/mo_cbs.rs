@@ -363,21 +363,34 @@ fn free_waits_at_a_parked_goal_complete() {
 
 /// Issue #64: a wait is free in one objective and an agent has to step aside, either to let
 /// the other one pass or to make way and return to its goal. A branch that only delays the
-/// conflict costs nothing in that objective, so nothing filters it. The merge of the two
-/// agents ends it, in every configuration.
+/// conflict costs nothing in that objective, so nothing filters it. The merge of the
+/// agents ends it, in every configuration, also where a merged pair then has to merge with a
+/// third agent.
 #[test]
 fn free_waits_complete_when_agents_step_aside() {
     let cases = [
-        (vec!["@@.@@", "....."], [(5, 8), (8, 5)], [8, 8]),
-        (vec!["...", ".@.", "..."], [(0, 0), (1, 3)], [6, 6]),
+        (vec!["@@.@@", "....."], vec![(5, 8), (8, 5)], [8, 8]),
+        (vec!["...", ".@.", "..."], vec![(0, 0), (1, 3)], [6, 6]),
+        (
+            vec![".....", "@@.@@"],
+            vec![(0, 4), (2, 2), (4, 0)],
+            [26, 22],
+        ),
     ];
     let costs = |from: Vertex, to: Vertex| [1, u32::from(from != to)];
 
     for (rows, routes, optimum) in cases {
         let grid = Grid::parse(&rows);
-        let agents = routes.map(|(start, goal)| Agent { start, goal }).to_vec();
+        let agents: Vec<Agent> = routes
+            .into_iter()
+            .map(|(start, goal)| Agent { start, goal })
+            .collect();
         let instance = Instance::new(grid.clone(), agents.clone()).expect("valid");
 
+        assert_eq!(
+            pareto_front(&grid, &agents, &|_, from, to| costs(from, to)),
+            [optimum]
+        );
         for config in all_configs() {
             let result = mo_cbs_with(&instance, &costs, config, Limits::expansions(10_000));
             let found: Vec<_> = result.front.iter().map(|plan| plan.cost).collect();
