@@ -14,6 +14,9 @@
 //!   ([`CbsHeuristic`]), a conflict
 //!   avoidance table and disjoint [`Splitting`]; [`cbs_with`] and [`CbsConfig`] switch
 //!   them individually.
+//! - [`cbs_star()`]: CBS*, CBS that merges agents whose conflict it can only delay and plans
+//!   them jointly; optimal, terminates on every instance and so proves unsolvability;
+//!   [`cbs_star_with`] takes a [`CbsConfig`].
 //! - [`cbs_ta()`]: CBS with task assignment over a [`TaskInstance`], whose agents each have
 //!   candidate goals; optimal over all assignments, with every [`CbsConfig`] improvement
 //!   ([`cbs_ta_with`]).
@@ -146,8 +149,8 @@ mod solution;
 
 pub use adpp::{AdppConfig, adpp};
 pub use cbs::{
-    CbsConfig, CbsHeuristic, Splitting, UaOutcome, UaResult, UaSolution, cbs, cbs_ta, cbs_ta_with,
-    cbs_with, focbs, focbs_with,
+    CbsConfig, CbsHeuristic, Splitting, UaOutcome, UaResult, UaSolution, cbs, cbs_star,
+    cbs_star_with, cbs_ta, cbs_ta_with, cbs_with, focbs, focbs_with,
 };
 pub use conflict::{Conflict, conflicts, first_conflict};
 pub use constraint::{Constraint, ConstraintSet};

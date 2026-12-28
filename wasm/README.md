@@ -56,6 +56,7 @@ with gzip.
 | Function | Algorithm | Result |
 | --- | --- | --- |
 | `cbs`, `cbsId` | Conflict-based search with its improvements, independence detection | optimal |
+| `cbsStar` | CBS that also proves instances without a plan unsolvable | optimal |
 | `icts`, `epea`, `mstar` | Increasing cost tree search, EPEA\*, M\* | optimal |
 | `cbsTa` | CBS that also assigns the goals | optimal |
 | `focbs` | CBS for agents with and without a goal | optimal |

@@ -5,8 +5,9 @@
 use heuristic_search::Limits;
 use mapf_search::{
     AdjacencyList, AdppConfig, Agent, CbsConfig, Graph, Grid, Instance, Lns2Config, MStarConfig,
-    MapfResult, Objective, Outcome, Weight, WhcaConfig, adpp, ca_star, cbs_id, cbs_with, ecbs,
-    epea, icts, lacam, lacam_star, lns2, mstar_with, pbs, pbs_lazy, pibt, rendezvous, whca_star,
+    MapfResult, Objective, Outcome, Weight, WhcaConfig, adpp, ca_star, cbs_id, cbs_star_with,
+    cbs_with, ecbs, epea, icts, lacam, lacam_star, lns2, mstar_with, pbs, pbs_lazy, pibt,
+    rendezvous, whca_star,
 };
 
 use crate::oracle::{assert_valid_plan, optimal_cost};
@@ -16,6 +17,8 @@ use crate::oracle::{assert_valid_plan, optimal_cost};
 pub enum Solver {
     /// CBS with a configuration; optimal for its objective.
     Cbs(CbsConfig),
+    /// CBS* with a configuration; optimal for its objective, and it always terminates.
+    CbsStar(CbsConfig),
     /// CBS with independence detection and a configuration; optimal for its objective.
     CbsId(CbsConfig),
     /// ECBS with a suboptimality factor; bounded-suboptimal for its objective.
@@ -68,10 +71,12 @@ impl Solver {
     }
 
     /// Every solver in a representative configuration, for `objective`.
-    pub fn all_for(objective: Objective) -> [Self; 19] {
+    pub fn all_for(objective: Objective) -> [Self; 21] {
         [
             Self::Cbs(CbsConfig::plain(objective)),
             Self::Cbs(CbsConfig::improved(objective)),
+            Self::CbsStar(CbsConfig::plain(objective)),
+            Self::CbsStar(CbsConfig::improved(objective)),
             Self::CbsId(CbsConfig::improved(objective)),
             Self::Ecbs(objective, Weight::new(3, 2)),
             Self::Pbs(objective),
@@ -97,6 +102,7 @@ impl Solver {
         let limits = Limits::expansions(budget);
         match self {
             Self::Cbs(config) => cbs_with(instance, config, limits),
+            Self::CbsStar(config) => cbs_star_with(instance, config, limits),
             Self::CbsId(config) => cbs_id(instance, config, limits),
             Self::Ecbs(objective, weight) => ecbs(instance, objective, weight, limits),
             Self::Pbs(objective) => pbs(instance, objective, limits),
@@ -137,7 +143,7 @@ impl Solver {
     /// The objective the solver minimizes.
     pub fn objective(self) -> Objective {
         match self {
-            Self::Cbs(config) | Self::CbsId(config) => config.objective,
+            Self::Cbs(config) | Self::CbsStar(config) | Self::CbsId(config) => config.objective,
             Self::MStar(config) => config.objective,
             Self::Ecbs(objective, _)
             | Self::Pbs(objective)
@@ -159,9 +165,12 @@ impl Solver {
     /// solver guarantees no quality.
     pub fn bound(self) -> Option<(u32, u32)> {
         match self {
-            Self::Cbs(_) | Self::CbsId(_) | Self::Icts(_) | Self::MStar(_) | Self::Epea(_) => {
-                Some((1, 1))
-            }
+            Self::Cbs(_)
+            | Self::CbsStar(_)
+            | Self::CbsId(_)
+            | Self::Icts(_)
+            | Self::MStar(_)
+            | Self::Epea(_) => Some((1, 1)),
             Self::Ecbs(_, weight) => Some((weight.numerator(), weight.denominator())),
             Self::Pbs(_)
             | Self::PbsLazy(_)

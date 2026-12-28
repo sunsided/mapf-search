@@ -13,6 +13,8 @@ const functions = {
   ca_star: "caStar",
   cbs: "cbs",
   cbs_id: "cbsId",
+  cbs_star: "cbsStar",
+  cbs_star_with: "cbsStar",
   cbs_ta: "cbsTa",
   cbs_ta_with: "cbsTa",
   cbs_with: "cbs",

@@ -1,7 +1,7 @@
 # mapf-search design
 
 Multi-agent pathfinding (MAPF): find one path per agent so that no two agents collide,
-minimizing a joint objective. This crate hosts the conflict-based family (CBS, CBS-TA,
+minimizing a joint objective. This crate hosts the conflict-based family (CBS, CBS*, CBS-TA,
 FOCBS, ECBS, MO-CBS), ICTS, PBS, PIBT, LaCAM and LaCAM* over PIBT and the turn-aware PIBT*_T, cooperative A*,
 WHCA*, decentralized prioritized planning (ADPP) and rendezvous coordination, M*, EPEA* and MAPF-LNS2 (over SIPPS).
 
@@ -230,9 +230,61 @@ known ones. Low-level duplicates are handled by the A* closed list on `(vertex, 
 instance where every agent alone can reach its goal (two agents swapping ends of a
 corridor) the CT is infinite and CBS never terminates. So `cbs` takes a
 `heuristic_search::Budget` on CT expansions and reports one of `Solved`, `Unsolvable`
-(proven: root replan failed, or the CT ran empty) and `LimitReached`. A proof of
-unsolvability in general needs a different method (joint search or the
-pebble-motion feasibility test of Kornhauser et al. 1984) and is not attempted.
+(proven: root replan failed, or the CT ran empty) and `LimitReached`. CBS* below proves
+unsolvability in general.
+
+## CBS* (Yehoshua, Felner and Stern 2026)
+
+`cbs_star(instance, objective, budget)` and `cbs_star_with(instance, config, budget)`: CBS
+that terminates on every instance, from "Complete Conflict-Based Search for Multi-Agent Path
+Finding" (arXiv 2612.24166). It is the CBS search above with a partition of the agents into
+groups (`cbs/merge.rs`). Every group starts as one agent.
+
+- **Joint loop.** Each node keeps the conflicts split on its branch. Before a node is split
+  on a conflict at time `t`, the search looks for the earliest split of the same conflict
+  (same agents, same vertex or same swap) at a time `t0 < t`. If the agents of the two groups
+  repeat a joint configuration on the node's paths from `t0` until the conflict, the branch
+  only delays the conflict.
+- **Merge and restart.** The two groups become one, the open list is cleared, and the search
+  starts again from a root without constraints. A group keeps its unconstrained joint plan
+  for later roots. If a new group has no joint plan, the instance is unsolvable.
+- **Coupled low level** (`low_level/joint.rs`). A* over the vertices and finished flags of a
+  group, and the time. The time stops at the first step after the last constraint, since
+  nothing depends on it from there on. So the state space is finite and an exhausted search
+  is a proof. The paper gets the same by a time-expanded search followed by a timeless one.
+  The cost is the objective, then the other objective.
+- **Termination.** The paper's proof needs an infinite branch to split conflicts at unbounded
+  times, which holds because each split adds a constraint that the branch does not have yet.
+  It does not need the earliest conflict or standard splitting. So `cbs_star` uses
+  `CbsConfig::improved`, where the paper uses the earliest conflict, standard splitting and
+  bypass (`CbsConfig { bypass: true, ..CbsConfig::plain(..) }`).
+- **Improvements and groups.** MDDs describe one agent's cheapest paths. An agent of a merged
+  group may pay more so that another one pays less, so its MDD would say nothing about the
+  group's cost. Such agents get no MDD: their conflicts count as non-cardinal and the
+  heuristics leave them out, which keeps the bound admissible. Bypass compares the cost of
+  whole groups. The joint search does not use the conflict avoidance table, because counting
+  conflicts would make the cost depend on the time and the state space larger.
+- **Budget.** A joint search is exponential in the size of its group, so it asks the budget
+  too, and its counters go into the same `Stats`.
+
+Tests: without a budget, CBS* decides random tiny instances exactly as the joint oracle does,
+in every configuration (`cbs_star_decides_every_instance`; also run with 30 000 cases). Unit
+tests prove four unsolvable instances in 96 configurations each.
+
+Measured in release mode, sum of costs, six instances per row on a 10x10 grid with a limit
+of 400 ms each. The swap rows have two agents in a closed corridor, the cycle rows three
+agents in a closed 2x2 room, and the rest of the agents move freely elsewhere. The random
+rows have about 20% blocked cells.
+
+| Instances | Agents | `cbs` | `cbs_star` | paper's settings | `mstar` | `epea` |
+|---|---|---|---|---|---|---|
+| corridor swap, unsolvable | 10 | limit on 6 | 0.40 ms | 0.08 ms | 0.25 ms | limit on 6 |
+| cycle transposition, unsolvable | 8 | limit on 6 | 0.47 ms | 0.22 ms | 0.68 ms | limit on 6 |
+| random | 10 | 3.1 ms | 8.8 ms | 26 ms | limit on 5 | limit on 4 |
+| random | 14 | 55 ms | 74 ms, limit on 1 | 136 ms, limit on 2 | limit on 4 | limit on 3 |
+
+So `cbs` stays the better choice where a plan is known to exist, and `cbs_star` where it is
+not.
 
 ## Low level: space-time A* with constraints
 

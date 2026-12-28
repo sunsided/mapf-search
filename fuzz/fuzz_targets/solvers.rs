@@ -19,8 +19,8 @@ use mapf_search::OrientedGraph as _;
 use mapf_search::{
     AdppConfig, Agent, CbsConfig, Grid, Heading, Instance, Limits, Lns2Config, MapfResult,
     Objective, TaskAgent, TaskInstance, UaInstance, Weight, WhcaConfig, adpp, ca_star, cbs, cbs_id,
-    cbs_ta, ecbs, epea, first_conflict, focbs, icts, lacam, lacam_star, lns2, mstar, pbs, pbs_lazy,
-    pibt, pibt_turns, position_at, rendezvous, whca_star,
+    cbs_star, cbs_ta, ecbs, epea, first_conflict, focbs, icts, lacam, lacam_star, lns2, mstar, pbs,
+    pbs_lazy, pibt, pibt_turns, position_at, rendezvous, whca_star,
 };
 
 /// The most columns and rows a fuzzed grid has.
@@ -221,6 +221,7 @@ fuzz_target!(|data: &[u8]| {
 
     let optimal = [
         ("cbs", cbs(&instance, objective, budget())),
+        ("cbs_star", cbs_star(&instance, objective, budget())),
         (
             "cbs_id",
             cbs_id(&instance, CbsConfig::improved(objective), budget()),
@@ -291,6 +292,9 @@ fn check_rendezvous(instance: &Instance<Grid>, interval: u32) {
     let Some(solution) = result.solution() else {
         return;
     };
+    if solution.paths.is_empty() {
+        return;
+    }
 
     let end = solution.paths.iter().map(Vec::len).max().unwrap_or(1);
     for time in (0..=u32::try_from(end).expect("short")).step_by(interval as usize) {

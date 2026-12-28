@@ -19,6 +19,7 @@
 //! goal at the same time, so they would add the same number to each. (ECBS's focal low
 //! level, which may take longer paths, does count them.)
 
+pub(crate) mod joint;
 mod landmarks;
 
 use alloc::vec::Vec;

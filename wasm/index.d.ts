@@ -247,6 +247,9 @@ export type Constraint =
 /** Conflict-based search with its improvements. Optimal. */
 export function cbs(instance: Instance, options?: CbsOptions): Result;
 
+/** CBS*: CBS that always ends, because it proves instances without a plan unsolvable. Optimal. */
+export function cbsStar(instance: Instance, options?: CbsOptions): Result;
+
 /** CBS with independence detection: solves agents apart as long as they do not collide. Optimal. */
 export function cbsId(
   instance: Instance,

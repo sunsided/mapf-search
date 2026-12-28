@@ -46,7 +46,7 @@ impl Solution {
 #[non_exhaustive]
 pub enum Outcome {
     /// A conflict-free solution. Its quality is what the solver guarantees: optimal for
-    /// CBS, CBS-TA, ICTS, M* and EPEA*, optimal for the sum of loss for `LaCAM*`, within the
+    /// CBS, CBS*, CBS-TA, ICTS, M* and EPEA*, optimal for the sum of loss for `LaCAM*`, within the
     /// suboptimality factor for ECBS, none for PBS, PIBT, `LaCAM` and LNS2.
     Solved(Solution),
     /// A conflict-free solution from an anytime solver ([`lacam_star`](crate::lacam_star()))
@@ -58,7 +58,7 @@ pub enum Outcome {
     Unsolvable,
     /// The [`Budget`](crate::Budget) stopped the search. The instance may be unsolvable:
     /// for some unsolvable instances, such as two agents swapping the ends of a corridor,
-    /// the search space is infinite and complete solvers only ever stop this way.
+    /// the search space of CBS and ICTS is infinite, and they only ever stop this way.
     LimitReached,
     /// An incomplete solver ([`pbs`](crate::pbs())) ran out of options before its budget.
     /// This proves nothing: the instance may still be solvable.

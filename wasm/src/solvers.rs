@@ -58,6 +58,22 @@ pub fn cbs(instance: &JsValue, options: &JsValue) -> Result<JsValue, JsValue> {
     ))
 }
 
+/// See [`mapf_search::cbs_star_with`].
+///
+/// # Errors
+///
+/// Throws if an argument is invalid.
+#[wasm_bindgen(js_name = cbsStar, skip_typescript)]
+pub fn cbs_star(instance: &JsValue, options: &JsValue) -> Result<JsValue, JsValue> {
+    let (instance, limits, options) = arguments::<CbsOptions>(instance, options)?;
+
+    finish(&mapf_search::cbs_star_with(
+        &instance,
+        options.into(),
+        budget(limits),
+    ))
+}
+
 /// See [`mapf_search::cbs_id`].
 ///
 /// # Errors
