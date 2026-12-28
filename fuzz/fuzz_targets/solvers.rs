@@ -291,6 +291,9 @@ fn check_rendezvous(instance: &Instance<Grid>, interval: u32) {
     let Some(solution) = result.solution() else {
         return;
     };
+    if solution.paths.is_empty() {
+        return;
+    }
 
     let end = solution.paths.iter().map(Vec::len).max().unwrap_or(1);
     for time in (0..=u32::try_from(end).expect("short")).step_by(interval as usize) {
