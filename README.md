@@ -9,7 +9,7 @@
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 
 Multi-agent pathfinding: CBS, CBS-TA, ECBS, ICTS, PBS, PIBT (also for agents that need time
-to turn), LaCAM and LaCAM\*, cooperative A\*, WHCA\* and decentralized prioritized planning (ADPP), M\*, EPEA\*, MAPF-LNS2 and multi-objective MO-CBS on
+to turn), LaCAM, LaCAM\* and Goal-Branching LaCAM, cooperative A\*, WHCA\* and decentralized prioritized planning (ADPP), M\*, EPEA\*, MAPF-LNS2 and multi-objective MO-CBS on
 grids and general graphs.
 
 Given a graph and a set of agents with start and goal vertices, the solvers find one path per
@@ -82,6 +82,9 @@ mapf-search = "0.1"
 - LaCAM\*, LaCAM that goes on after the first plan and rewires known configurations to
   cheaper parents, with seeded restarts: anytime, and optimal for the sum of loss when it
   ends before its budget (`lacam_star`, `lacam_star_with`, `LacamStarConfig`)
+- Goal-Branching LaCAM, LaCAM\* for very crowded maps with bottlenecks: when the search is
+  stuck, agents in the way get temporary goals; the guarantees of LaCAM\* (`gb_lacam`,
+  `gb_lacam_with`, `GbLacamConfig`)
 - PIBT\*_T, PIBT for robots that face a heading, move only forward and need time to turn in
   place, with cycle handling, swaps and a push escape trigger, on grids or any
   `OrientedGraph`; seeded, neither optimal nor complete (`pibt_turns`, `TurnResult`)

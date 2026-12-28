@@ -44,6 +44,9 @@
 //!   [`lacam_star()`] goes on after the first plan, with seeded restarts
 //!   ([`lacam_star_with()`], [`LacamStarConfig`]): anytime, and optimal for the sum of
 //!   loss when it ends before its budget.
+//! - [`gb_lacam()`]: Goal-Branching `LaCAM`, `LaCAM*` for very crowded maps with bottlenecks:
+//!   when the search is stuck, agents in the way get temporary goals ([`gb_lacam_with()`],
+//!   [`GbLacamConfig`]); the guarantees of `LaCAM*`.
 //! - [`pibt_turns()`]: PIBT*_T, PIBT for agents that face a heading, move only forward and
 //!   need time to turn, on any [`OrientedGraph`] such as a [`Grid`] ([`TurnResult`]).
 //! - [`pbs()`]: priority-based search, fast but neither optimal nor complete; [`pbs_lazy`]
@@ -67,7 +70,7 @@
 //!   opt-in feasibility check, conflict prioritization, bypass and disjoint splitting.
 //!
 //! Every solver but [`pbs_lazy`], [`lns2()`], [`pibt()`], [`lacam()`], [`pibt_turns()`], [`ca_star()`],
-//! [`whca_star()`], [`adpp()`] and [`rendezvous()`], which only seek a feasible plan, [`lacam_star()`], which minimizes the sum of loss, and [`focbs()`], which minimizes the sum of costs, takes an [`Objective`]: sum of
+//! [`whca_star()`], [`adpp()`] and [`rendezvous()`], which only seek a feasible plan, [`lacam_star()`] and [`gb_lacam()`], which minimize the sum of loss, and [`focbs()`], which minimizes the sum of costs, takes an [`Objective`]: sum of
 //! costs or makespan.
 //! - [`space_time_astar`]: the single-agent low level under [`Constraint`]s, built on the
 //!   `heuristic-search` crate's A*.
@@ -165,7 +168,10 @@ pub use independence::cbs_id;
 #[cfg(feature = "parallel")]
 pub use independence::cbs_id_par;
 pub use instance::{Agent, AgentId, Instance, InstanceError, TaskAgent, TaskInstance, UaInstance};
-pub use lacam::{LacamStarConfig, lacam, lacam_star, lacam_star_with};
+pub use lacam::{
+    GbLacamConfig, LacamStarConfig, TargetRule, gb_lacam, gb_lacam_with, lacam, lacam_star,
+    lacam_star_with,
+};
 pub use lns2::{Lns2Config, lns2};
 pub use low_level::space_time_astar;
 #[cfg(feature = "multi-objective")]

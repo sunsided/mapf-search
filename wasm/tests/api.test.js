@@ -158,7 +158,7 @@ test("wrong arguments throw an Error that names the problem", () => {
 
 test("no agents need no plan", () => {
   const empty = { graph: corridor, agents: [] };
-  for (const name of ["cbs", "cbsStar", "lacam", "lacamStar", "pibt", "lns2", "mstar", "epea", "icts", "pbs", "pbsLazy", "caStar", "whcaStar", "adpp", "cbsId"]) {
+  for (const name of ["cbs", "cbsStar", "lacam", "lacamStar", "gbLacam", "pibt", "lns2", "mstar", "epea", "icts", "pbs", "pbsLazy", "caStar", "whcaStar", "adpp", "cbsId"]) {
     assert.equal(mapf[name](empty, { maxExpansions: 100 }).status, "solved", name);
   }
 });

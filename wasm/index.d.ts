@@ -143,6 +143,31 @@ export interface AdppOptions extends SeedOptions {
   maxDelay?: number;
 }
 
+export interface GbLacamOptions extends SeedOptions {
+  /** Stop at the first plan (`"feasible"`) instead of improving it. Default: `false`. */
+  firstPlan?: boolean;
+  /** Steps without progress after which the search is stuck. Default: 200. */
+  stallAfter?: number;
+  /** The most steps for which an agent keeps a temporary goal. Default: 64. */
+  holdLimit?: number;
+  /** How many blocking agents get temporary goals at a time. Default: 4. */
+  blockers?: number;
+  /** How many temporary goals to try for each of them. Default: 3. */
+  targets?: number;
+  /**
+   * How to choose them: near random free vertices, or the nearest vertices off the way of the
+   * blocked agent. Default: `"random"`.
+   */
+  rule?: "random" | "corridor";
+  /** How many random vertices to choose from. Default: 32. */
+  samples?: number;
+  /**
+   * Prefer moves that hinder fewer agents. Plans get cheaper, but on large crowded maps the
+   * search finds fewer of them. Default: `false`.
+   */
+  hindrance?: boolean;
+}
+
 export interface Lns2Options extends SeedOptions {
   /** How many agents each iteration replans. Default: 8. */
   neighborhoodSize?: number;
@@ -301,6 +326,12 @@ export function lacam(instance: Instance, options?: Limits): Result;
  * agent pays 1 for every step that it does not start and end at its goal.
  */
 export function lacamStar(instance: Instance, options?: SeedOptions): Result;
+
+/**
+ * Goal-Branching LaCAM: {@link lacamStar} for very crowded maps with bottlenecks. When the
+ * search is stuck, agents in the way get temporary goals.
+ */
+export function gbLacam(instance: Instance, options?: GbLacamOptions): Result;
 
 /** MAPF-LNS2: repairs a plan with collisions. Can run forever: pass a limit. */
 export function lns2(instance: Instance, options?: Lns2Options): Result;

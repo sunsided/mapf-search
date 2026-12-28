@@ -10,8 +10,9 @@ use crate::costs::CostTable;
 use crate::graph::AnyGraph;
 use crate::input::{InstanceInput, TaskInstanceInput, UaInstanceInput};
 use crate::options::{
-    AdppOptions, CbsOptions, EcbsOptions, LimitOptions, Lns2Options, MStarOptions, MoCbsOptions,
-    NoOptions, ObjectiveOptions, RendezvousOptions, SeedOptions, TurnOptions, WhcaOptions,
+    AdppOptions, CbsOptions, EcbsOptions, GbLacamOptions, LimitOptions, Lns2Options, MStarOptions,
+    MoCbsOptions, NoOptions, ObjectiveOptions, RendezvousOptions, SeedOptions, TurnOptions,
+    WhcaOptions,
 };
 use crate::output;
 
@@ -302,6 +303,22 @@ pub fn lacam_star(instance: &JsValue, options: &JsValue) -> Result<JsValue, JsVa
     finish(&mapf_search::lacam_star_with(
         &instance,
         LacamStarConfig { seed },
+        budget(limits),
+    ))
+}
+
+/// See [`mapf_search::gb_lacam_with`].
+///
+/// # Errors
+///
+/// Throws if an argument is invalid.
+#[wasm_bindgen(js_name = gbLacam, skip_typescript)]
+pub fn gb_lacam(instance: &JsValue, options: &JsValue) -> Result<JsValue, JsValue> {
+    let (instance, limits, options) = arguments::<GbLacamOptions>(instance, options)?;
+
+    finish(&mapf_search::gb_lacam_with(
+        &instance,
+        options.config(),
         budget(limits),
     ))
 }

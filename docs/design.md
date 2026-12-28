@@ -2,7 +2,7 @@
 
 Multi-agent pathfinding (MAPF): find one path per agent so that no two agents collide,
 minimizing a joint objective. This crate hosts the conflict-based family (CBS, CBS*, CBS-TA,
-FOCBS, ECBS, MO-CBS), ICTS, PBS, PIBT, LaCAM and LaCAM* over PIBT and the turn-aware PIBT*_T, cooperative A*,
+FOCBS, ECBS, MO-CBS), ICTS, PBS, PIBT, LaCAM, LaCAM* and Goal-Branching LaCAM over PIBT and the turn-aware PIBT*_T, cooperative A*,
 WHCA*, decentralized prioritized planning (ADPP) and rendezvous coordination, M*, EPEA* and MAPF-LNS2 (over SIPPS).
 
 These algorithms share the problem model, path conflicts, joint objectives, constraints
@@ -54,7 +54,7 @@ engine with pluggable policies.
 - **Makespan**: `max_i T_i`.
 
 Every solver but LNS2, PIBT, LaCAM, PIBT*_T, CA*, WHCA*, ADPP and rendezvous coordination, which
-only seek a feasible plan, LaCAM*, which minimizes the sum of loss, and FOCBS, which
+only seek a feasible plan, LaCAM* and Goal-Branching LaCAM, which minimize the sum of loss, and FOCBS, which
 minimizes the sum of costs, takes an `Objective` (`SumOfCosts` or `Makespan`). For CBS, both objectives
 use the same low level: each agent's path is the cheapest one under its constraints, so a CT node's makespan is
 a lower bound on the makespan of every solution below it, just as its SoC is for SoC.
@@ -925,6 +925,87 @@ on the state of the allocator, not on the search. Instructions (user space, `per
 - **Optimality.** With 2, 3, 5 and 10 agents (120 runs), `lacam_star` proved its plan
   optimal 98 times, often within milliseconds; mapf-rs found no plan with a lower sum of
   loss on any of them.
+
+## Goal-Branching LaCAM (Chang, Li, Harabor and Stuckey 2026)
+
+`gb_lacam(instance, budget)` and `gb_lacam_with(.., GbLacamConfig, ..)`: LaCAM* with the
+extension of "Goal-Branching LaCAM: Temporary Goals for Solving Dense Multi-Agent Pathfinding
+Problems" (arXiv:2611.07528v2). The same `Search` as LaCAM*, with an optional
+`Branching` state (`lacam/branching.rs`). The authors' code was not reachable at the address
+in the paper, so the paper's text is the only source.
+
+PIBT moves each agent towards its goal and never proposes a long detour. On a crowded map with
+bottlenecks, LaCAM* then goes back and forth between configurations until its low level has
+enumerated the detour. Goal-Branching finds such places and gives the agents in the way
+temporary goals.
+
+- **Trigger.** Only the first step from a node, without fixed moves, is tested. A *jam* is a
+  step to a known configuration. A *stall* is `stall_after` (200) steps without a new minimum of
+  the sum of distances on the way to the node; the count then starts again. Each node has one
+  first step, so the paper's `stuck` flag is not needed.
+- **Blocking agents.** The generator records each pushed agent that could not make way, with
+  its pusher. If there is none, the agents standing on the best next vertex of another agent
+  count, in the node's order. The first `blockers` (4) distinct ones are used.
+- **Temporary goals.** `TargetRule::Random` draws up to `samples` (32) free vertices and keeps
+  the `targets` (3) nearest: one breadth-first search from the agent that stops at the third
+  hit, instead of a distance table per candidate. `TargetRule::Corridor` is the rule of the
+  supplement: the nearest vertices off the pusher's way and outside the dead end it must
+  enter, or, if none is free, the pusher backs off. The paper prefers free vertices and
+  vertices that are no goal without saying how that weighs against distance; here they come
+  first. Its recursion, which made no difference in the paper (673 against 674 runs), is left
+  out. Both rules skip vertices from which the agent cannot get to its own goal, which
+  matters only on directed graphs.
+- **Branches.** A node tries its branches before its low level, one per visit: PIBT with the
+  temporary goal in force and its agent first. The node goes on top of the stack once when the
+  branches are made, so they come before the successor of its first step.
+- **Holds.** Children inherit temporary goals. One ends after `hold_limit` (64) steps, when the
+  pusher is at its goal, or when it is at least two steps closer. Agents with one come first in
+  the node's order. A known configuration keeps those it was first reached with.
+- **Guarantees.** Temporary goals change neither the identity of a node, nor its low level, nor
+  the costs and bounds. So the search is complete and, if it ends before its budget, optimal
+  for the sum of loss, for any rule.
+- **Storage.** The state per node is apart from the nodes of LaCAM*, and empty without
+  Goal-Branching. Most nodes hold no temporary goal, so holds are lists. The distances to a
+  temporary goal are a lazy table per distinct vertex (`Distances::between`), kept for the run.
+- **Ties in PIBT.** By default at random, as in the paper, and unlike `lacam_star`, which uses
+  the hindrance. The paper reports that the hindrance makes Goal-Branching much worse on large
+  crowded maps, and the measurements below agree. With `hindrance: true` it is used in the
+  form of the supplement: an agent that backs off in a swap reverses only the distances, not
+  the hindrance. That form solved at least as many instances here on the maze and room maps
+  as the full reversal of `lacam_star`.
+- **Cost for the other solvers.** PIBT, LaCAM and LaCAM* share the generator. Their plans are
+  the same as without Goal-Branching, for about 3% more instructions.
+- **First plan only.** `first_plan: true` stops at the first plan, the mode of most of the
+  paper's experiments, and returns it as `Feasible`, since it proves nothing.
+
+### Tests and measurements
+
+Unit tests: a corridor with two pockets, where every seed needs fewer expansions with goal
+branches than any seed without; the corridor swap proven `Unsolvable`, also with a stall at
+every node; the end of holds; both target rules. The properties check validity, and optimality
+for the sum of loss against the oracle over random settings with small limits. It is a shared
+test solver and runs in the cross-check, the fuzz target and the benchmark.
+
+First plans on maps of the Moving AI benchmark, with starts and goals drawn at random from the
+free cells and as many agents as the given share of them. 25 instances per row with 1 s each,
+several runs at a time on a shared machine. "LaCAM*" is `lacam_star` up to its first plan.
+Cells are instances solved, and the sum of costs per agent over those.
+
+| map | agents | LaCAM* | Goal-Branching | with hindrance |
+| --- | --- | --- | --- | --- |
+| maze-32-32-2 | 60% (399) | 15, 282 | 25, 467 | 25, 302 |
+| maze-32-32-2 | 75% (499) | 2, 372 | 16, 1845 | 19, 974 |
+| maze-32-32-2 | 90% (599) | 0 | 1, 3149 | 1, 1941 |
+| room-32-32-4 | 60% (409) | 17, 144 | 25, 163 | 25, 137 |
+| room-32-32-4 | 75% (511) | 4, 238 | 25, 369 | 25, 332 |
+| room-32-32-4 | 90% (613) | 0 | 17, 2351 | 18, 2008 |
+
+On random-32-32-20 with 50 to 85% of the cells taken, all three solved every one of 15
+instances per density. The plans of Goal-Branching cost 13 to 23% more than the first plans of
+LaCAM*, and with hindrance between 9% less and 1% more. On warehouse-10-20-10-2-1 at 60% (3 419 agents),
+Goal-Branching solved both of two instances in a median of 7 s, with hindrance in 24 s, and
+LaCAM* neither in 20 s. The corridor rule solved 9 instead of 14 of 15 instances on
+maze-32-32-2 at 75%, and its plans on the room map cost 2 to 15% less.
 
 ## PIBT*_T (Tao, Yu and Hu 2026)
 

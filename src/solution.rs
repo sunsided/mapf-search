@@ -46,11 +46,13 @@ impl Solution {
 #[non_exhaustive]
 pub enum Outcome {
     /// A conflict-free solution. Its quality is what the solver guarantees: optimal for
-    /// CBS, CBS*, CBS-TA, ICTS, M* and EPEA*, optimal for the sum of loss for `LaCAM*`, within the
+    /// CBS, CBS*, CBS-TA, ICTS, M* and EPEA*, optimal for the sum of loss for `LaCAM*`
+    /// and Goal-Branching `LaCAM`, within the
     /// suboptimality factor for ECBS, none for PBS, PIBT, `LaCAM` and LNS2.
     Solved(Solution),
-    /// A conflict-free solution from an anytime solver ([`lacam_star`](crate::lacam_star()))
-    /// that the [`Budget`](crate::Budget) stopped before it proved the solution optimal.
+    /// A conflict-free solution from an anytime solver ([`lacam_star`](crate::lacam_star()),
+    /// [`gb_lacam`](crate::gb_lacam())) that ended before it proved the solution optimal: the
+    /// [`Budget`](crate::Budget) stopped it, or it was told to stop at the first solution.
     /// The solution is the best one it found.
     Feasible(Solution),
     /// Proven unsolvable: an agent cannot reach its goal even alone, or a complete solver
