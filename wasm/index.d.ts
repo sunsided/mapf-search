@@ -324,8 +324,8 @@ export function rendezvous(instance: Instance, options: RendezvousOptions): Resu
  *
  * `costs(from, to)` is the cost vector of a move, or of a wait if `from === to`: integers
  * from 0, always the same number of them. It is called once per step before the search. Keep
- * the sums over a plan below 2^32. With every component positive the search ends on every
- * solvable instance; with zeros, such as a free wait, it may not, so pass a limit.
+ * the sums over a plan below 2^32. The search ends on every instance, also where a
+ * wait is free, but it can take exponential time: pass a limit for large ones.
  */
 export function moCbs(
   instance: Instance,

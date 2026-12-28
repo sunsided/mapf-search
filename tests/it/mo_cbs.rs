@@ -16,24 +16,20 @@ use crate::oracle::{assert_valid_plan, optimal_cost};
 use crate::pareto_oracle::{pareto_front, plan_cost};
 use crate::properties::instance;
 
-/// High-level expansions MO-CBS may use on solvable instances, and on unsolvable ones
-/// with the feasibility check (which spends it on M*).
-const SOLVABLE_BUDGET: u64 = 20_000;
-
-/// High-level expansions MO-CBS may use on instances the oracle proves unsolvable, without
-/// the feasibility check.
-const UNSOLVABLE_BUDGET: u64 = 60;
+/// Expansions MO-CBS may use, those of joint plans included. The feasibility check gets the
+/// same number for M*.
+const BUDGET: u64 = 20_000;
 
 /// Cost tables for `agents` agents on a graph of `vertices` vertices:
 /// `table[(agent * vertices + from) * vertices + to]` is what the move `from -> to` (a wait
-/// if equal) costs `agent`. Components are 1 to 3.
+/// if equal) costs `agent`. Components are 0 to 3, so some waits and moves are free.
 fn cost_table<const N: usize>(
     agents: usize,
     vertices: usize,
 ) -> impl Strategy<Value = Vec<[u32; N]>> {
     let entries = agents * vertices * vertices;
 
-    prop::collection::vec(prop::array::uniform::<_, N>(1..=3_u32), entries)
+    prop::collection::vec(prop::array::uniform::<_, N>(0..=3_u32), entries)
 }
 
 /// A random instance of [`instance`] with random [`cost_table`]s.
@@ -48,7 +44,12 @@ fn weighted<const N: usize>() -> impl Strategy<Value = (Grid, Vec<Agent>, Vec<[u
 /// Any configuration: plain or tree-by-tree, BOA* (two objectives only) or NAMOA*dr, and
 /// each improvement on or off.
 fn config() -> impl Strategy<Value = MoCbsConfig> {
-    prop::array::uniform6(any::<bool>()).prop_map(|bits| MoCbsConfig {
+    prop::array::uniform6(any::<bool>()).prop_map(config_of)
+}
+
+/// The configuration with these switches, in the order of the fields.
+fn config_of(bits: [bool; 6]) -> MoCbsConfig {
+    MoCbsConfig {
         tree_by_tree: bits[0],
         low_level: if bits[1] {
             LowLevel::NamoaDr
@@ -63,12 +64,12 @@ fn config() -> impl Strategy<Value = MoCbsConfig> {
         } else {
             Splitting::Standard
         },
-    })
+    }
 }
 
-/// Runs MO-CBS with `config` and compares it with the oracle: on an unsolvable instance
-/// never a front, and `Unsolvable` with the feasibility check; on a solvable one the
-/// complete front, each plan valid, conflict-free and costing what it claims.
+/// Runs MO-CBS with `config` and compares it with the oracle: `Unsolvable` on an unsolvable
+/// instance; on a solvable one the complete front, each plan valid, conflict-free and
+/// costing what it claims.
 ///
 /// With `per_agent`, each agent prices moves by its own table, else all use agent 0's.
 fn check<const N: usize>(
@@ -85,38 +86,27 @@ fn check<const N: usize>(
         table[(agent * vertices + from) * vertices + to]
     };
     let expected = pareto_front(grid, agents, &costs);
-    let budget = if expected.is_empty() && !config.feasibility_check {
-        UNSOLVABLE_BUDGET
-    } else {
-        SOLVABLE_BUDGET
-    };
     let instance = Instance::new(grid.clone(), agents.to_vec()).expect("valid by construction");
     let result = if per_agent {
-        mo_cbs_per_agent(&instance, &costs, config, Limits::expansions(budget))
+        mo_cbs_per_agent(&instance, &costs, config, Limits::expansions(BUDGET))
     } else {
         let shared = |from: Vertex, to: Vertex| costs(0, from, to);
-        mo_cbs_with(&instance, &shared, config, Limits::expansions(budget))
+        mo_cbs_with(&instance, &shared, config, Limits::expansions(BUDGET))
     };
-
-    if expected.is_empty() {
-        prop_assert!(result.front.is_empty());
-        if config.feasibility_check {
-            prop_assert_eq!(result.outcome, ParetoOutcome::Unsolvable);
-        } else {
-            prop_assert_ne!(result.outcome, ParetoOutcome::Complete);
-        }
-
-        return Ok(());
-    }
 
     if result.outcome == ParetoOutcome::LimitReached {
         // Without the improvements MO-CBS splits like plain CBS, which blows up on a few
         // tightly coupled instances (see `cases::hard_instance_needs_many_expansions`);
         // discard them.
-        prop_assume!(false, "needs more than {} expansions", SOLVABLE_BUDGET);
+        prop_assume!(false, "needs more than {} expansions", BUDGET);
     }
 
-    prop_assert_eq!(result.outcome, ParetoOutcome::Complete);
+    let outcome = if expected.is_empty() {
+        ParetoOutcome::Unsolvable
+    } else {
+        ParetoOutcome::Complete
+    };
+    prop_assert_eq!(result.outcome, outcome);
     let found: Vec<[u32; N]> = result.front.iter().map(|plan| plan.cost).collect();
     prop_assert_eq!(found, expected);
     for plan in &result.front {
@@ -180,21 +170,17 @@ proptest! {
         let unit = |_: Vertex, _: Vertex| [1];
         let optimum = optimal_cost(&grid, &agents, Objective::SumOfCosts);
         let instance = Instance::new(grid, agents).expect("valid by construction");
-        let budget = if optimum.is_some() || config.feasibility_check {
-            SOLVABLE_BUDGET
-        } else {
-            UNSOLVABLE_BUDGET
-        };
-        let result = mo_cbs_with(&instance, &unit, config, Limits::expansions(budget));
+        let result = mo_cbs_with(&instance, &unit, config, Limits::expansions(BUDGET));
+
+        prop_assume!(result.outcome != ParetoOutcome::LimitReached, "a hard instance");
+        let found: Vec<_> = result.front.iter().map(|plan| plan.cost).collect();
+        prop_assert_eq!(found, Vec::from_iter(optimum.map(|cost| [cost])));
 
         if let Some(optimum) = optimum {
-            prop_assume!(result.outcome != ParetoOutcome::LimitReached, "a hard instance");
-            let found: Vec<_> = result.front.iter().map(|plan| plan.cost).collect();
-            prop_assert_eq!(found, [[optimum]]);
-            let solved = cbs(&instance, Objective::SumOfCosts, Limits::expansions(budget));
+            let solved = cbs(&instance, Objective::SumOfCosts, Limits::expansions(BUDGET));
             prop_assert_eq!(solved.solution().map(|s| s.sum_of_costs), Some(optimum));
         } else {
-            prop_assert!(result.front.is_empty());
+            prop_assert_eq!(result.outcome, ParetoOutcome::Unsolvable);
         }
     }
 }
@@ -256,18 +242,24 @@ fn unreachable_goal_is_unsolvable() {
     assert_eq!(result.front, []);
 }
 
-/// Swapping the ends of a bare corridor is unsolvable, but the constraint forest is
-/// infinite: without the feasibility check the budget ends the run, with no front.
+/// Swapping the ends of a bare corridor is unsolvable, and the conflict comes back later in
+/// every branch. The merge of the two agents proves it in every configuration, also without
+/// the feasibility check and where waits are free.
 #[test]
-fn infinite_forest_hits_the_budget() {
+fn corridor_swap_is_proven_unsolvable() {
     let grid = Grid::new(3, 1);
     let agents = vec![Agent { start: 0, goal: 2 }, Agent { start: 2, goal: 0 }];
     let instance = Instance::new(grid, agents).expect("valid");
-    let config = MoCbsConfig::tree_by_tree();
-    let result = mo_cbs_with(&instance, &|_, _| [1, 2], config, Limits::expansions(200));
 
-    assert_eq!(result.outcome, ParetoOutcome::LimitReached);
-    assert_eq!(result.front, []);
+    for wait in [0, 2] {
+        let costs = |from: Vertex, to: Vertex| [1, if from == to { wait } else { 2 }];
+        for config in all_configs() {
+            let result = mo_cbs_with(&instance, &costs, config, Limits::NONE);
+
+            assert_eq!(result.outcome, ParetoOutcome::Unsolvable, "{config:?}");
+            assert_eq!(result.front, []);
+        }
+    }
 }
 
 /// The budget is asked inside the low level too: a single agent has no conflict, so the
@@ -290,27 +282,6 @@ fn budget_interrupts_the_low_level() {
     assert_eq!(result.outcome, ParetoOutcome::LimitReached);
     assert_eq!(asked, 1);
     assert_eq!(unlimited.outcome, ParetoOutcome::Complete);
-}
-
-/// With the feasibility check, a corridor swap is proven unsolvable; the paper's MO-CBS
-/// only stops at its budget.
-#[test]
-fn feasibility_check_proves_the_corridor_swap_unsolvable() {
-    let grid = Grid::new(3, 1);
-    let agents = vec![Agent { start: 0, goal: 2 }, Agent { start: 2, goal: 0 }];
-    let instance = Instance::new(grid, agents).expect("valid");
-    let costs = |_: Vertex, _: Vertex| [1, 2];
-
-    let improved = mo_cbs(&instance, &costs, Limits::NONE);
-    let plain = mo_cbs_with(
-        &instance,
-        &costs,
-        MoCbsConfig::plain(),
-        Limits::expansions(200),
-    );
-
-    assert_eq!(improved.outcome, ParetoOutcome::Unsolvable);
-    assert_eq!(plain.outcome, ParetoOutcome::LimitReached);
 }
 
 /// A budget of exactly the expansions a run needs lets it complete: the checks inside the
@@ -388,4 +359,37 @@ fn free_waits_at_a_parked_goal_complete() {
             assert_valid_plan(&grid, &agents, &plan.paths);
         }
     }
+}
+
+/// Issue #64: a wait is free in one objective and an agent has to step aside, either to let
+/// the other one pass or to make way and return to its goal. A branch that only delays the
+/// conflict costs nothing in that objective, so nothing filters it. The merge of the two
+/// agents ends it, in every configuration.
+#[test]
+fn free_waits_complete_when_agents_step_aside() {
+    let cases = [
+        (vec!["@@.@@", "....."], [(5, 8), (8, 5)], [8, 8]),
+        (vec!["...", ".@.", "..."], [(0, 0), (1, 3)], [6, 6]),
+    ];
+    let costs = |from: Vertex, to: Vertex| [1, u32::from(from != to)];
+
+    for (rows, routes, optimum) in cases {
+        let grid = Grid::parse(&rows);
+        let agents = routes.map(|(start, goal)| Agent { start, goal }).to_vec();
+        let instance = Instance::new(grid.clone(), agents.clone()).expect("valid");
+
+        for config in all_configs() {
+            let result = mo_cbs_with(&instance, &costs, config, Limits::expansions(10_000));
+            let found: Vec<_> = result.front.iter().map(|plan| plan.cost).collect();
+
+            assert_eq!(result.outcome, ParetoOutcome::Complete, "{config:?}");
+            assert_eq!(found, [optimum], "{config:?}");
+            assert_valid_plan(&grid, &agents, &result.front[0].paths);
+        }
+    }
+}
+
+/// Every configuration.
+fn all_configs() -> impl Iterator<Item = MoCbsConfig> {
+    (0..64_u8).map(|bits| config_of(std::array::from_fn(|bit| bits >> bit & 1 == 1)))
 }

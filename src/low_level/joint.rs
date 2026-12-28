@@ -148,13 +148,13 @@ impl Prepared<'_> {
 
 /// One agent's part of a joint step.
 #[derive(Debug, Clone, Copy)]
-struct Step {
+pub(crate) struct Step {
     /// The vertex the agent leaves.
-    from: Vertex,
+    pub(crate) from: Vertex,
     /// The vertex the agent enters; `from` if it waits.
-    to: Vertex,
+    pub(crate) to: Vertex,
     /// Whether the agent has finished after the step. A finished agent does not pay.
-    finished: bool,
+    pub(crate) finished: bool,
 }
 
 impl Step {
@@ -163,6 +163,41 @@ impl Step {
     fn collides(self, other: Self) -> bool {
         self.to == other.to || (self.from == other.to && self.to == other.from)
     }
+}
+
+/// Calls `emit` with every collision-free joint step that extends `chosen` by one of
+/// `options` per remaining agent. Recurses once per agent of the group.
+pub(crate) fn combine(
+    options: &[Vec<Step>],
+    chosen: &mut Vec<Step>,
+    emit: &mut impl FnMut(&[Step]),
+) {
+    let Some((first, rest)) = options.split_first() else {
+        emit(chosen);
+        return;
+    };
+
+    for &step in first {
+        if chosen.iter().any(|other| other.collides(step)) {
+            continue;
+        }
+
+        chosen.push(step);
+        combine(rest, chosen, emit);
+        chosen.pop();
+    }
+}
+
+/// The first time after every constraint in `sets`, from which on they no longer change;
+/// `0` if all are empty.
+pub(crate) fn settled<'c>(sets: impl IntoIterator<Item = &'c ConstraintSet>) -> Time {
+    let free = ConstraintSet::new();
+
+    sets.into_iter()
+        .filter(|set| **set != free)
+        .map(|set| set.latest_step().saturating_add(1))
+        .max()
+        .unwrap_or(0)
 }
 
 /// The graph of the joint states of a group.
@@ -180,13 +215,7 @@ struct JointSpace<'a, G> {
 impl<'a, G: Graph> JointSpace<'a, G> {
     /// The joint space of `members`; `None` if one cannot meet its positive constraints.
     fn new(graph: &'a G, members: Vec<Member<'a>>, objective: Objective) -> Option<Self> {
-        let free = ConstraintSet::new();
-        let settled = members
-            .iter()
-            .filter(|member| member.constraints != free)
-            .map(|member| member.constraints.latest_step().saturating_add(1))
-            .max()
-            .unwrap_or(0);
+        let settled = settled(members.iter().map(|member| &member.constraints));
 
         let members = members
             .into_iter()
@@ -301,25 +330,6 @@ impl<'a, G: Graph> JointSpace<'a, G> {
 
         options
     }
-
-    /// Calls `emit` with every collision-free joint step that extends `chosen` by one of
-    /// `options` per remaining agent. Recurses once per agent of the group.
-    fn combine(options: &[Vec<Step>], chosen: &mut Vec<Step>, emit: &mut impl FnMut(&[Step])) {
-        let Some((first, rest)) = options.split_first() else {
-            emit(chosen);
-            return;
-        };
-
-        for &step in first {
-            if chosen.iter().any(|other| other.collides(step)) {
-                continue;
-            }
-
-            chosen.push(step);
-            Self::combine(rest, chosen, emit);
-            chosen.pop();
-        }
-    }
 }
 
 impl<G: Graph> Successors for JointSpace<'_, G> {
@@ -336,7 +346,7 @@ impl<G: Graph> Successors for JointSpace<'_, G> {
             .collect();
         let time = state.time.saturating_add(1).min(self.settled);
 
-        Self::combine(
+        combine(
             &options,
             &mut Vec::with_capacity(options.len()),
             &mut |steps| {

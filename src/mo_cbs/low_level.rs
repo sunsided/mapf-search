@@ -48,8 +48,9 @@ type State = (Vertex, Time, bool);
 /// How many label expansions pass between two questions to the interrupt hook.
 const INTERRUPT_EVERY: u64 = 256;
 
-/// The hook a low-level search asks whether to stop; `true` stops it.
-pub(super) type Interrupt<'a> = &'a mut dyn FnMut() -> bool;
+/// The hook a low-level search asks whether to stop, given its label expansions so far;
+/// `true` stops it.
+pub(super) type Interrupt<'a> = &'a mut dyn FnMut(u64) -> bool;
 
 /// Per-objective lower bounds on the cost from every vertex to one goal: exact for each
 /// objective alone, on the graph without constraints. Computed once per agent.
@@ -86,7 +87,7 @@ impl<const N: usize> Heuristic<N> {
     }
 
     /// The bound at `vertex`; `None` if the goal is unreachable from it.
-    fn at(&self, vertex: Vertex) -> Option<[u32; N]> {
+    pub(super) fn at(&self, vertex: Vertex) -> Option<[u32; N]> {
         self.bounds[vertex]
     }
 }
@@ -160,19 +161,15 @@ pub(super) fn pareto_paths<G: Graph, F: Fn(Vertex, Vertex) -> [u32; N], const N:
         |&(vertex, time, away): &State| away && vertex == agent.goal && time >= earliest_finish;
     let start = (agent.start, 0, space.is_away(false, agent.start, 0));
 
-    let paths: Vec<(Vec<State>, [u32; N])> = if N == 2 && low_level == LowLevel::Auto {
-        let bound = |&(vertex, ..): &State| heuristic.at(vertex).map(|b| narrow::<N, 2>(&b));
-        let output = boa_star(&Bi(&space), heuristic_fn(bound), start, is_goal);
+    let paths = pareto_search(
+        &space,
+        |&(vertex, ..): &State| heuristic.at(vertex),
+        start,
+        is_goal,
+        low_level,
+    );
 
-        unpack(output, |cost| narrow::<2, N>(&cost))
-    } else {
-        let bound = |&(vertex, ..): &State| heuristic.at(vertex);
-        let output = namoa_star_dr(&space, heuristic_fn(bound), start, is_goal);
-
-        unpack(output, |cost| cost)
-    };
-
-    if space.stopped.get() {
+    if space.interrupter.is_stopped() {
         return None;
     }
 
@@ -184,11 +181,37 @@ pub(super) fn pareto_paths<G: Graph, F: Fn(Vertex, Vertex) -> [u32; N], const N:
     Some(paths)
 }
 
+/// Every cost-unique Pareto-optimal path on `graph` from `start` to a goal, as its states
+/// and its cost vector, sorted lexicographically by cost: with BOA* for two objectives unless
+/// `low_level` is [`LowLevel::NamoaDr`], else with NAMOA*dr. `bound` must be consistent.
+pub(super) fn pareto_search<S: Clone + Ord, T, const N: usize>(
+    graph: &T,
+    bound: impl Fn(&S) -> Option<[u32; N]>,
+    start: S,
+    is_goal: impl Fn(&S) -> bool,
+    low_level: LowLevel,
+) -> Vec<(Vec<S>, [u32; N])>
+where
+    T: MoGraph<State = S, Weight = [u32; N]>,
+{
+    if N == 2 && low_level == LowLevel::Auto {
+        let bound = |state: &S| bound(state).map(|b| narrow::<N, 2>(&b));
+        let output = boa_star(&Bi(graph), heuristic_fn(bound), start, is_goal);
+
+        unpack(output, |cost| narrow::<2, N>(&cost))
+    } else {
+        unpack(
+            namoa_star_dr(graph, heuristic_fn(bound), start, is_goal),
+            |cost| cost,
+        )
+    }
+}
+
 /// The paths and widened costs of a search output.
-fn unpack<const M: usize, const N: usize>(
-    output: Output<State, [u32; M]>,
+fn unpack<S, const M: usize, const N: usize>(
+    output: Output<S, [u32; M]>,
     widen: impl Fn([u32; M]) -> [u32; N],
-) -> Vec<(Vec<State>, [u32; N])> {
+) -> Vec<(Vec<S>, [u32; N])> {
     output
         .solutions
         .into_iter()
@@ -219,12 +242,59 @@ struct SpaceTime<'a, G, F> {
     off_goal_from: Option<Time>,
     /// No successor is generated at a later time than this.
     horizon: Time,
-    /// Asked whether to stop, see the module docs.
+    /// Counts the expansions and tells when to stop, see the module docs.
+    interrupter: Interrupter<'a>,
+}
+
+/// Counts the label expansions of a search and asks a hook whether to stop it.
+pub(super) struct Interrupter<'a> {
+    /// The hook.
     interrupt: RefCell<Interrupt<'a>>,
+    /// How many expansions pass between two questions.
+    every: u64,
     /// Label expansions so far.
     expansions: Cell<u64>,
-    /// Set once `interrupt` said stop; no successors are generated from then on.
+    /// Set once the hook said stop; no successors are generated from then on.
     stopped: Cell<bool>,
+}
+
+impl<'a> Interrupter<'a> {
+    /// Asks `interrupt` before the first expansion and then before every `every`-th.
+    pub(super) fn new(interrupt: Interrupt<'a>, every: u64) -> Self {
+        Self {
+            interrupt: RefCell::new(interrupt),
+            every,
+            expansions: Cell::new(0),
+            stopped: Cell::new(false),
+        }
+    }
+
+    /// Returns `true` if the search must stop now, else counts one expansion.
+    pub(super) fn interrupts(&self) -> bool {
+        if self.stopped.get() {
+            return true;
+        }
+
+        let count = self.expansions.get();
+        if count % self.every == 0 && (self.interrupt.borrow_mut())(count) {
+            self.stopped.set(true);
+            return true;
+        }
+
+        self.expansions.set(count + 1);
+
+        false
+    }
+
+    /// Returns `true` if the hook stopped the search.
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stopped.get()
+    }
+
+    /// The expansions so far.
+    pub(super) fn expansions(&self) -> u64 {
+        self.expansions.get()
+    }
 }
 
 impl<'a, G: Graph, F> SpaceTime<'a, G, F> {
@@ -238,9 +308,7 @@ impl<'a, G: Graph, F> SpaceTime<'a, G, F> {
         interrupt: Interrupt<'a>,
     ) -> Self {
         Self {
-            interrupt: RefCell::new(interrupt),
-            expansions: Cell::new(0),
-            stopped: Cell::new(false),
+            interrupter: Interrupter::new(interrupt, INTERRUPT_EVERY),
             graph,
             costs,
             constraints,
@@ -257,7 +325,7 @@ impl<G: Graph, F: Fn(Vertex, Vertex) -> [u32; N], const N: usize> MoGraph for Sp
     type Weight = [u32; N];
 
     fn successors(&self, &(vertex, time, away): &State, out: &mut Vec<(State, [u32; N])>) {
-        if time >= self.horizon || self.is_interrupted() {
+        if time >= self.horizon || self.interrupter.interrupts() {
             return;
         }
 
@@ -280,35 +348,19 @@ impl<G, F> SpaceTime<'_, G, F> {
             .off_goal_from
             .is_none_or(|from| time >= from && vertex != self.goal)
     }
-
-    /// Counts one expansion and returns `true` if the search must stop: asks the hook on
-    /// the first expansion and every [`INTERRUPT_EVERY`] after it.
-    fn is_interrupted(&self) -> bool {
-        if self.stopped.get() {
-            return true;
-        }
-
-        let count = self.expansions.get();
-        self.expansions.set(count + 1);
-        if count % INTERRUPT_EVERY == 0 && (self.interrupt.borrow_mut())() {
-            self.stopped.set(true);
-        }
-
-        self.stopped.get()
-    }
 }
 
-/// A [`SpaceTime`] graph with `N == 2` seen with two-element weights, for BOA*.
+/// A graph with `N == 2` seen with two-element weights, for BOA*.
 struct Bi<'a, T>(&'a T);
 
-impl<T: MoGraph<State = State>> MoGraph for Bi<'_, T>
+impl<T: MoGraph> MoGraph for Bi<'_, T>
 where
     T::Weight: AsRef<[u32]>,
 {
-    type State = State;
+    type State = T::State;
     type Weight = [u32; 2];
 
-    fn successors(&self, state: &State, out: &mut Vec<(State, [u32; 2])>) {
+    fn successors(&self, state: &T::State, out: &mut Vec<(T::State, [u32; 2])>) {
         let mut wide = Vec::new();
         self.0.successors(state, &mut wide);
         out.extend(wide.into_iter().map(|(next, cost)| {
@@ -354,7 +406,7 @@ mod tests {
                 heuristic: &heuristic,
                 low_level,
             };
-            let paths = pareto_paths(&problem, &ConstraintSet::new(), &mut || false)
+            let paths = pareto_paths(&problem, &ConstraintSet::new(), &mut |_| false)
                 .expect("not interrupted");
 
             assert_eq!(paths, [(vec![0, 1, 3], [2, 6]), (vec![0, 2, 3], [6, 2])]);
@@ -381,7 +433,7 @@ mod tests {
             heuristic: &heuristic,
             low_level: LowLevel::Auto,
         };
-        let paths = pareto_paths(&problem, &constraints, &mut || false).expect("not interrupted");
+        let paths = pareto_paths(&problem, &constraints, &mut |_| false).expect("not interrupted");
 
         assert_eq!(paths, [(vec![0, 0, 1, 3], [3, 7]), (vec![0, 2, 3], [6, 2])]);
     }
@@ -401,7 +453,7 @@ mod tests {
         };
         let mut asked = 0;
 
-        let paths = pareto_paths(&problem, &ConstraintSet::new(), &mut || {
+        let paths = pareto_paths(&problem, &ConstraintSet::new(), &mut |_| {
             asked += 1;
             true
         });
