@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0](https://github.com/sunsided/mapf-search/compare/v0.6.6...v0.7.0) - 2026-12-28
+
+### Added
+
+- Add CBS*, which terminates on every instance ([#68](https://github.com/sunsided/mapf-search/pull/68))
+- Add CBS*, which terminates on every instance
+
+### Changed
+
+- Test that a merged group merges with a third agent
+- End MO-CBS on every instance, also with free waits
+- Assert that CBS* merges only different groups
+
 ## [0.6.6](https://github.com/sunsided/mapf-search/compare/v0.6.5...v0.6.6) - 2026-12-16
 
 ### Changed
