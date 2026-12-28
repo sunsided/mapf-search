@@ -180,9 +180,15 @@ impl<'a> Branching<'a> {
         self.config.first_plan
     }
 
-    /// The temporary goals at node `id`.
-    fn holds(&self, id: NodeId) -> &[Hold] {
-        &self.states[id].holds
+    /// The temporary goals in force for a step from node `id`: its own and, if given, the one
+    /// of `branch`, which replaces that of the same agent.
+    fn holds(&self, id: NodeId, branch: Option<Hold>) -> impl Iterator<Item = Hold> + '_ {
+        self.states[id]
+            .holds
+            .iter()
+            .copied()
+            .filter(move |hold| branch.is_none_or(|branch| branch.agent != hold.agent))
+            .chain(branch)
     }
 
     /// Adds the state of the next node, with the sum of distances `lower_bound`, reached from
@@ -223,28 +229,34 @@ pub(super) fn holders_first(order: &mut [AgentId], holds: &[Hold]) {
 }
 
 impl<G: Graph> Search<'_, G> {
-    /// Makes PIBT move the agents towards their temporary goals at node `id`, if it has any,
-    /// and towards their own goals otherwise.
-    pub(super) fn aim_at_holds_of(&mut self, id: NodeId) {
+    /// Makes PIBT move the agents towards the temporary goals of node `id` and of `branch`, if
+    /// there are any, and towards their own goals otherwise.
+    pub(super) fn aim_at_holds(&mut self, id: NodeId, branch: Option<Hold>) {
         if let Some(branching) = &self.branching {
-            let holds = branching.holds(id).iter();
+            let holds = branching.holds(id, branch);
             self.generator
                 .aim(holds.map(|hold| (hold.agent, hold.target)));
         }
     }
 
-    /// The temporary goals at a new node with configuration `config`, a successor of a node
-    /// with `holds`: each one step older, without those that are over.
-    pub(super) fn inherited(&self, holds: &[Hold], config: &[Vertex]) -> Vec<Hold> {
+    /// The temporary goals at a new node with configuration `config`, reached from node `id`
+    /// by `branch`, if given: those in force for the step, each one step older, without those
+    /// that are over.
+    pub(super) fn inherited(
+        &self,
+        id: NodeId,
+        branch: Option<Hold>,
+        config: &[Vertex],
+    ) -> Vec<Hold> {
         let Some(branching) = &self.branching else {
             return Vec::new();
         };
 
-        holds
-            .iter()
+        branching
+            .holds(id, branch)
             .map(|hold| Hold {
                 age: hold.age + 1,
-                ..*hold
+                ..hold
             })
             .filter(|hold| {
                 let distance = self.distance_to_goal(hold.pusher, config);
@@ -252,13 +264,6 @@ impl<G: Graph> Search<'_, G> {
                 !hold.is_over(distance, branching.config.hold_limit)
             })
             .collect()
-    }
-
-    /// The temporary goals that the children of node `id` inherit.
-    pub(super) fn holds_of(&self, id: NodeId) -> Vec<Hold> {
-        self.branching
-            .as_ref()
-            .map_or_else(Vec::new, |branching| branching.holds(id).to_vec())
     }
 
     /// The distance of `agent` to its own goal in `config`; `u32::MAX` if out of reach.
@@ -387,15 +392,11 @@ impl<G: Graph> Search<'_, G> {
 
         let mut order = self.orders.get(id).to_vec();
         holders_first(&mut order, &[branch]);
-        let mut holds = branching.holds(id).to_vec();
-        holds.retain(|hold| hold.agent != branch.agent);
-        holds.push(branch);
 
         self.stats.expanded += 1;
-        self.generator
-            .aim(holds.iter().map(|hold| (hold.agent, hold.target)));
+        self.aim_at_holds(id, Some(branch));
         if let Some(next) = self.generator.step(self.configs.get(id), &order, &[]) {
-            self.insert(id, &next, &holds, stack);
+            self.insert(id, &next, Some(branch), stack);
         }
 
         true

@@ -442,7 +442,7 @@ impl<G: Graph> Search<'_, G> {
     /// fixed and pushes its node on `stack`. If the search gets stuck there and
     /// Goal-Branching has branches to try, node `id` goes on top again.
     fn visit_successor(&mut self, id: NodeId, low: LowId, stack: &mut Vec<NodeId>) {
-        self.aim_at_holds_of(id);
+        self.aim_at_holds(id, None);
         let order = self.orders.get(id);
         self.low.fixed_moves(low, order, &mut self.fixed);
         let here = self.configs.get(id);
@@ -451,19 +451,25 @@ impl<G: Graph> Search<'_, G> {
         };
 
         let branches = self.fixed.is_empty() && self.queue_branches(id, &config);
-        let holds = self.holds_of(id);
-        self.insert(id, &config, &holds, stack);
+        self.insert(id, &config, None, stack);
         if branches && config != self.configs.get(id) {
             stack.push(id);
         }
     }
 
     /// Pushes the node of `config`, a successor of node `id`, on `stack`: a new node that
-    /// inherits `holds`, or a known one if it may still lead to a cheaper plan. For
-    /// `LaCAM*`, a known node is first linked to `id` and the costs are rewired.
-    fn insert(&mut self, id: NodeId, config: &[Vertex], holds: &[Hold], stack: &mut Vec<NodeId>) {
+    /// inherits the temporary goals of `id` and the one of `branch`, if given, or a known one
+    /// if it may still lead to a cheaper plan. For `LaCAM*`, a known node is first linked to
+    /// `id` and the costs are rewired.
+    fn insert(
+        &mut self,
+        id: NodeId,
+        config: &[Vertex],
+        branch: Option<Hold>,
+        stack: &mut Vec<NodeId>,
+    ) {
         let Some(known) = self.configs.find(config) else {
-            let holds = self.inherited(holds, config);
+            let holds = self.inherited(id, branch, config);
             let new = self.add(config, Some(id), holds);
             stack.push(new);
             return;
