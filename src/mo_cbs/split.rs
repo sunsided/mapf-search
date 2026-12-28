@@ -13,7 +13,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::Child;
-use super::node::{Node, ParetoSet};
+use super::node::{Node, ParetoSet, Plan};
 use crate::cbs::Splitting;
 use crate::conflict::{Conflict, conflicts, first_conflict};
 use crate::constraint::{Constraint, ConstraintSet};
@@ -117,8 +117,10 @@ fn cardinal<const N: usize>(node: &Node<N>, conflict: Conflict) -> [bool; 2] {
             negatives[1]
         };
 
-        node.pareto.get(agent).is_some_and(|set: &ParetoSet<N>| {
-            set.iter().all(|(path, _)| constraint.is_violated_by(path))
+        let (group, position) = node.seats[agent];
+        node.pareto.get(group).is_some_and(|set: &ParetoSet<N>| {
+            set.iter()
+                .all(|(plan, _)| constraint.is_violated_by(&plan[position]))
         })
     })
 }
@@ -185,50 +187,43 @@ fn target_split<const N: usize>(node: &Node<N>, conflict: Conflict) -> Option<[R
     ])
 }
 
-/// `parent` with the paths `child` offers, if every replanned agent has a path of exactly
+/// `parent` with the plans `child` offers, if every replanned group has a plan of exactly
 /// its cost in `parent` and the joint paths then have fewer conflicts; else `None`.
 ///
-/// Those paths meet the parent's constraints (the child's are a superset), so the node
+/// Those plans meet the parent's constraints (the child's are a superset), so the node
 /// keeps its constraints and cost vectors. Each bypass removes a conflict, so bypasses
 /// cannot repeat forever.
 pub(super) fn bypass<const N: usize>(parent: &Node<N>, child: &Child<N>) -> Option<Node<N>> {
-    let mut paths = parent.paths.clone();
+    let mut plans = parent.plans();
     let mut pareto = parent.pareto.clone();
-    for (agent, set) in &child.replanned {
-        let cost = parent.costs[*agent];
-        let (path, _) = set.iter().find(|(_, c)| *c == cost)?;
-        paths[*agent] = Rc::clone(path);
-        if let Some(slot) = pareto.get_mut(*agent) {
-            *slot = with_representative(slot, path, cost);
+    for (group, set) in &child.replanned {
+        let cost = parent.costs[*group];
+        let (plan, _) = set.iter().find(|(_, c)| *c == cost)?;
+        plans[*group].0 = Rc::clone(plan);
+        if let Some(slot) = pareto.get_mut(*group) {
+            *slot = with_representative(slot, plan, cost);
         }
     }
 
-    if conflicts(&paths).len() >= conflicts(&parent.paths).len() {
-        return None;
-    }
-
-    Some(Node::new(
+    let node = Node::new(
         parent.constraints.clone(),
-        paths,
-        parent.costs.clone(),
+        parent.splits.clone(),
+        Rc::clone(&parent.seats),
+        &plans,
         pareto,
-    ))
+    );
+
+    (conflicts(&node.paths).len() < conflicts(&parent.paths).len()).then_some(node)
 }
 
-/// `set` with `path` as the representative of `cost`.
+/// `set` with `plan` as the representative of `cost`.
 fn with_representative<const N: usize>(
     set: &ParetoSet<N>,
-    path: &Rc<[Vertex]>,
+    plan: &Plan,
     cost: [u32; N],
 ) -> ParetoSet<N> {
     set.iter()
-        .map(|(p, c)| {
-            if *c == cost {
-                (Rc::clone(path), *c)
-            } else {
-                (Rc::clone(p), *c)
-            }
-        })
+        .map(|(p, c)| (Rc::clone(if *c == cost { plan } else { p }), *c))
         .collect()
 }
 
@@ -253,14 +248,17 @@ mod tests {
         // agents' every path is at vertex 2 at time 2.
         let a = [path(&[0, 4, 2]), path(&[0, 5, 2])];
         let b = path(&[4, 4, 2, 6]);
+        let [direct, detour] = a.map(|path| Plan::from([path]));
+        let b = Plan::from([b]);
         let pareto: Vec<ParetoSet<1>> = vec![
-            Rc::from([(Rc::clone(&a[0]), [2]), (Rc::clone(&a[1]), [3])]),
+            Rc::from([(Rc::clone(&direct), [2]), (detour, [3])]),
             Rc::from([(Rc::clone(&b), [3])]),
         ];
         let node = Node::new(
             Vec::new(),
-            vec![Rc::clone(&a[0]), b],
-            vec![[2], [3]],
+            Vec::new(),
+            Rc::from([(0, 0), (1, 0)]),
+            &[(direct, [2]), (b, [3])],
             pareto,
         );
 
@@ -280,13 +278,17 @@ mod tests {
     fn bypass_adopts_an_equally_cheap_path() {
         let parent = Node::new(
             Vec::new(),
-            vec![path(&[0, 1, 2]), path(&[5, 1])],
-            vec![[2], [1]],
+            Vec::new(),
+            Rc::from([(0, 0), (1, 0)]),
+            &[
+                (Plan::from([path(&[0, 1, 2])]), [2]),
+                (Plan::from([path(&[5, 1])]), [1]),
+            ],
             Vec::new(),
         );
         let child = Child {
             constraints: Vec::new(),
-            replanned: vec![(0, Rc::from([(path(&[0, 4, 2]), [2])]))],
+            replanned: vec![(0, Rc::from([(Plan::from([path(&[0, 4, 2])]), [2])]))],
         };
 
         let adopted = bypass(&parent, &child).expect("fewer conflicts at the same cost");

@@ -29,6 +29,9 @@
 //!     budget -->|no| split[two constraints; one child per combination of Pareto paths]
 //!     split -->|bypass: same costs, fewer conflicts| pop
 //!     split --> pop
+//!     split -->|joint loop| merge[merge the two groups, plan them jointly]
+//!     merge -->|no joint plan| unsolvable
+//!     merge -->|new forest, same front| roots
 //!     pop -->|all trees done| complete[Complete]
 //! ```
 //!
@@ -37,13 +40,20 @@
 //! (`-n`, any number). [`MoCbsConfig::improved`] adds the paper's feasibility check and,
 //! beyond the paper, ICBS-style conflict prioritization, bypass and disjoint splitting
 //! ([`split`]); none of them changes the front. Every configuration splits a conflict at
-//! an agent's goal after its final arrival by target reasoning (Li et al. 2021), so that
-//! an objective in which waiting is free cannot keep the search from ending there.
+//! an agent's goal after its final arrival by target reasoning (Li et al. 2021).
+//!
+//! The search ends on every instance, whatever a wait costs. A branch that only delays a
+//! conflict costs nothing more in an objective in which waiting is free, so the filter never
+//! drops it. As CBS* does ([`cbs_star`](crate::cbs_star())), MO-CBS finds such a branch by its
+//! joint loop ([`Partition::is_joint_loop`]). It then merges the groups of the two agents and
+//! starts a new forest, but keeps the front. A merged group is planned over its joint states
+//! ([`joint`]), so its agents cannot conflict with each other.
 //!
 //! Costs follow goal-stay, as everywhere in the crate: an agent pays for every move and
 //! wait until its final arrival at its goal and nothing afterwards. With one objective and
 //! unit costs, the front is the single optimal sum of costs.
 
+mod joint;
 mod low_level;
 mod node;
 mod split;
@@ -56,14 +66,16 @@ use core::cell::RefCell;
 use heuristic_search::{Budget, Stats};
 use multiobjective_search::{Dominates, weakly_dominates};
 
+use self::joint::{Member, pareto_plans};
 use self::low_level::{Heuristic, Problem, pareto_paths};
-use self::node::{Combinations, Node, ParetoSet};
+use self::node::{Combinations, Node, ParetoSet, Plan, Seats};
 use self::split::Restriction;
 use crate::cbs::Splitting;
 use crate::conflict::Conflict;
 use crate::graph::{Graph, Vertex};
 use crate::instance::{AgentId, Instance};
 use crate::mstar::{MStarConfig, mstar_with};
+use crate::partition::Partition;
 use crate::path::{Objective, Path};
 use crate::solution::Outcome;
 
@@ -92,12 +104,14 @@ pub enum LowLevel {
 /// let instance = Instance::new(grid, agents)?;
 /// let costs = |_: usize, _: usize| [1, 1];
 ///
-/// // The paper's MO-CBS only stops at its budget; the feasibility check proves it.
-/// let plain = mo_cbs_with(&instance, &costs, MoCbsConfig::plain(), Limits::expansions(100));
+/// // The search proves it when it plans both agents jointly; the feasibility check proves it
+/// // before the search.
+/// let plain = mo_cbs_with(&instance, &costs, MoCbsConfig::plain(), Limits::NONE);
 /// let improved = mo_cbs_with(&instance, &costs, MoCbsConfig::improved(), Limits::NONE);
 ///
-/// assert_eq!(plain.outcome, ParetoOutcome::LimitReached);
+/// assert_eq!(plain.outcome, ParetoOutcome::Unsolvable);
 /// assert_eq!(improved.outcome, ParetoOutcome::Unsolvable);
+/// assert_eq!(improved.stats.expanded, 0);
 /// # Ok::<(), mapf_search::InstanceError>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -193,12 +207,12 @@ pub enum ParetoOutcome {
     /// vector.
     Complete,
     /// Proven unsolvable: by the feasibility check, because an agent cannot reach its goal
-    /// even alone, or because the search ran out of nodes without a solution.
+    /// even alone, because a merged group has no joint plan, or because the search ran out of
+    /// nodes without a solution.
     Unsolvable,
     /// The [`Budget`] stopped the search. The front holds the conflict-free plans found so
     /// far, mutually non-dominated, but a later plan might have dominated some of them, and
-    /// cost vectors may be missing. Without the feasibility check, some unsolvable instances
-    /// only ever end this way.
+    /// cost vectors may be missing.
     LimitReached,
 }
 
@@ -210,8 +224,8 @@ pub struct ParetoResult<const N: usize> {
     /// The plans found, sorted lexicographically by cost, at most one per cost vector.
     /// Empty unless a solution was found.
     pub front: Vec<ParetoSolution<N>>,
-    /// High-level counters: expanded (split) nodes, bypasses included, in
-    /// [`Stats::expanded`], and created nodes (roots and children, filtered or not) in
+    /// High-level counters: expanded (split) nodes, bypasses included, and the expansions of
+    /// joint plans of merged groups, in [`Stats::expanded`], and created nodes (roots and children, filtered or not) in
     /// [`Stats::generated`]. The feasibility check's counters are not included.
     pub stats: Stats,
 }
@@ -253,15 +267,14 @@ pub fn mo_cbs<G: Graph, const N: usize>(
 /// Multi-objective CBS: every cost-unique Pareto-optimal plan of `instance` under the
 /// vector costs `costs`, shared by all agents (see [`mo_cbs`]), searched as `config` says.
 ///
-/// Cost components may be zero. If every one is positive, waits included, as the paper
-/// requires, the search terminates on every solvable instance. A wait that is free in some
-/// objective no longer keeps an agent waiting forever for another one parked at its goal:
-/// such target conflicts are split by target reasoning. Beyond that, zero components may
-/// still keep the search from ending on its own, while a returned
-/// [`ParetoOutcome::Complete`] front is still exact. Sums must fit in `u32`.
+/// Cost components may be zero, for example where a wait is free. The search ends on every
+/// instance, solvable or not: when a conflict only comes back later, it plans the agents
+/// involved jointly from then on. That takes time and memory exponential in the number of
+/// these agents, so pass a budget for large instances. Sums must fit in `u32`.
 ///
 /// `budget` is asked before every high-level expansion, before every root of plain
-/// MO-CBS, and inside the low level, before its first expansion and every 256 after; a
+/// MO-CBS, and inside the low level, before its first expansion and every 256 after, or
+/// before every expansion of a joint plan; a
 /// stop there ends the run with [`ParetoOutcome::LimitReached`]. The low level sees the
 /// counters of the completed high-level expansions, so a [`Limits`](crate::Limits) budget
 /// never stops it early, and `Limits::expansions(n)` lets a run of `n` expansions
@@ -340,17 +353,31 @@ pub fn mo_cbs_per_agent<G: Graph, const N: usize>(
     }
 }
 
-/// The low level was interrupted by the budget.
-struct Interrupted;
+/// Why the search stops before its open list is empty.
+enum Stop {
+    /// The budget is exhausted.
+    LimitReached,
+    /// A group has no joint plan, so the instance is unsolvable.
+    Unsolvable,
+}
+
+/// How the work on the open nodes went on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    /// The open list is as the search left it.
+    Continued,
+    /// Two groups merged: the open list is empty and the search starts from new roots.
+    Merged,
+}
 
 /// A child of a split, before its nodes are built: its constraints and the new Pareto set
-/// of each agent it replans.
+/// of each group it replans.
 struct Child<const N: usize> {
     /// The parent's constraints plus the new one.
     constraints: Vec<Restriction>,
-    /// The replanned agents with their Pareto sets under [`Child::constraints`]; none
+    /// The replanned groups with their Pareto sets under [`Child::constraints`]; none
     /// empty.
-    replanned: Vec<(AgentId, ParetoSet<N>)>,
+    replanned: Vec<(usize, ParetoSet<N>)>,
 }
 
 /// The state of one MO-CBS run.
@@ -363,6 +390,9 @@ struct Search<'a, G, F, const N: usize> {
     config: MoCbsConfig,
     /// The low-level heuristic of each agent.
     heuristics: Vec<Heuristic<N>>,
+    /// Which agents are planned together, each group with its Pareto set without
+    /// constraints once it is known.
+    partition: Partition<ParetoSet<N>>,
     /// The caller's budget, shared with the low level's interrupt hook.
     budget: RefCell<&'a mut dyn Budget<Stats>>,
     /// The open nodes by cost, then creation order: lexicographically smallest first.
@@ -395,6 +425,7 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
             costs,
             config,
             heuristics,
+            partition: Partition::singletons(instance.agents().len()),
             budget: RefCell::new(budget),
             open: BTreeMap::new(),
             front: Vec::new(),
@@ -408,16 +439,33 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
             return ParetoOutcome::Unsolvable;
         }
 
-        let mut roots = match self.roots() {
-            Ok(Some(roots)) => roots,
-            Ok(None) => return ParetoOutcome::Unsolvable,
-            Err(Interrupted) => return ParetoOutcome::LimitReached,
-        };
+        loop {
+            match self.run_forest() {
+                Ok(Progress::Merged) => {}
+                Ok(Progress::Continued) if self.front.is_empty() => {
+                    return ParetoOutcome::Unsolvable;
+                }
+                Ok(Progress::Continued) => return ParetoOutcome::Complete,
+                Err(Stop::Unsolvable) => return ParetoOutcome::Unsolvable,
+                Err(Stop::LimitReached) => return ParetoOutcome::LimitReached,
+            }
+        }
+    }
+
+    /// Searches the forest of the current groups until every tree is done or two groups
+    /// merge. The front carries over: its plans stay valid, whatever the groups are.
+    fn run_forest(&mut self) -> Result<Progress, Stop> {
+        let mut roots = self.roots()?;
 
         if !self.config.tree_by_tree {
+            // The roots after a merge belong to its last expansion, so that a budget of
+            // exactly the expansions a run needs lets it complete.
+            let mut completed = self.stats;
+            completed.expanded = completed.expanded.saturating_sub(1);
+
             for root in roots.by_ref() {
-                if self.is_exhausted() {
-                    return ParetoOutcome::LimitReached;
+                if self.budget.borrow_mut().exhausted(&completed) {
+                    return Err(Stop::LimitReached);
                 }
 
                 self.push(root);
@@ -425,18 +473,14 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
         }
 
         loop {
-            if self.run_open().is_err() {
-                return ParetoOutcome::LimitReached;
+            if self.run_open()? == Progress::Merged {
+                return Ok(Progress::Merged);
             }
 
-            let Some(root) = roots.next() else { break };
+            let Some(root) = roots.next() else {
+                return Ok(Progress::Continued);
+            };
             self.push(root);
-        }
-
-        if self.front.is_empty() {
-            ParetoOutcome::Unsolvable
-        } else {
-            ParetoOutcome::Complete
         }
     }
 
@@ -454,23 +498,42 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
         self.budget.borrow_mut().exhausted(&self.stats)
     }
 
-    /// The root nodes; `None` if an agent has no path even alone.
-    fn roots(&self) -> Result<Option<Combinations<N>>, Interrupted> {
-        let mut sets = Vec::new();
-        for agent in 0..self.instance.agents().len() {
-            let set = self.replan(agent, &[])?;
+    /// The root nodes of the current groups.
+    fn roots(&mut self) -> Result<Combinations<N>, Stop> {
+        let mut sets = Vec::with_capacity(self.partition.len());
+        for group in 0..self.partition.len() {
+            let known = self.partition.plan(group).map(Rc::clone);
+            let set = if let Some(set) = known {
+                set
+            } else {
+                let members = self.partition.members(group).to_vec();
+                self.replan(&members, &[])?
+            };
             if set.is_empty() {
-                return Ok(None);
+                return Err(Stop::Unsolvable);
             }
 
+            self.partition.set_plan(group, Rc::clone(&set));
             sets.push(set);
         }
 
-        Ok(Some(Combinations::roots(sets)))
+        Ok(Combinations::roots(self.seats(), sets))
     }
 
-    /// Pops and handles open nodes until the open list is empty.
-    fn run_open(&mut self) -> Result<(), Interrupted> {
+    /// Where each agent finds its path in the plan of its group.
+    fn seats(&self) -> Seats {
+        let mut seats = alloc::vec![(0, 0); self.instance.agents().len()];
+        for group in 0..self.partition.len() {
+            for (position, &agent) in self.partition.members(group).iter().enumerate() {
+                seats[agent] = (group, position);
+            }
+        }
+
+        Seats::from(seats)
+    }
+
+    /// Pops and handles open nodes until the open list is empty or two groups merge.
+    fn run_open(&mut self) -> Result<Progress, Stop> {
         while let Some((_, node)) = self.open.pop_first() {
             if self.is_filtered(&node.cost) {
                 continue;
@@ -482,13 +545,15 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
             };
 
             if self.is_exhausted() {
-                return Err(Interrupted);
+                return Err(Stop::LimitReached);
             }
 
-            self.expand(&node, conflict)?;
+            if self.expand(&node, conflict)? == Progress::Merged {
+                return Ok(Progress::Merged);
+            }
         }
 
-        Ok(())
+        Ok(Progress::Continued)
     }
 
     /// Returns `true` if a solution found so far weakly dominates `cost` (the paper's
@@ -510,8 +575,9 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
     }
 
     /// Splits `conflict` of `node` and opens the children: one node per combination of
-    /// the replanned agents' Pareto paths, or, with bypass, `node` with better paths.
-    fn expand(&mut self, node: &Node<N>, conflict: Conflict) -> Result<(), Interrupted> {
+    /// the replanned groups' Pareto plans, or, with bypass, `node` with better paths. If the
+    /// split only delays the conflict, merges the groups of its two agents instead.
+    fn expand(&mut self, node: &Node<N>, conflict: Conflict) -> Result<Progress, Stop> {
         let mut children = Vec::new();
         for constraint in split::constraints(node, conflict, self.config.splitting) {
             if let Some(child) = self.child(node, constraint)? {
@@ -525,41 +591,64 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
         if self.config.bypass {
             if let Some(adopted) = children.iter().find_map(|child| split::bypass(node, child)) {
                 self.push(adopted);
-                return Ok(());
+                return Ok(Progress::Continued);
             }
         }
 
+        let is_loop = self
+            .partition
+            .is_joint_loop(&node.splits, &node.paths, &conflict);
+        if is_loop && !children.is_empty() {
+            self.merge(&conflict)?;
+            return Ok(Progress::Merged);
+        }
+
         for child in children {
-            for grandchild in Combinations::children(node, child) {
+            for grandchild in Combinations::children(node, conflict, child) {
                 self.push(grandchild);
             }
         }
 
+        Ok(Progress::Continued)
+    }
+
+    /// Merges the groups of the two agents of `conflict`, plans them jointly and empties the
+    /// open list. The groups are always different: a joint plan has no conflict inside its
+    /// group.
+    fn merge(&mut self, conflict: &Conflict) -> Result<(), Stop> {
+        let (a, b) = conflict.agents();
+        debug_assert!(
+            !self.partition.group(a).contains(&b),
+            "a joint plan has no conflict inside its group"
+        );
+
+        let members = self.partition.union(a, b);
+        let set = self.replan(&members, &[])?;
+        self.partition.merge(members, set);
+        self.open.clear();
+
         Ok(())
     }
 
-    /// The child of `node` with `constraint` added; `None` if an agent it replans has no
-    /// path.
+    /// The child of `node` with `constraint` added; `None` if a group it replans has no
+    /// plan.
     ///
     /// A negative constraint replans its agent. A positive one keeps its agent's path,
     /// which takes part in the conflict and so meets it, and replans every other agent
-    /// whose path breaks what it implies for them.
-    fn child(
-        &self,
-        node: &Node<N>,
-        constraint: Restriction,
-    ) -> Result<Option<Child<N>>, Interrupted> {
+    /// whose path breaks what it implies for them. An agent is replanned with its group.
+    fn child(&mut self, node: &Node<N>, constraint: Restriction) -> Result<Option<Child<N>>, Stop> {
         let mut constraints = node.constraints.clone();
         constraints.push(constraint);
 
         let mut replanned = Vec::new();
-        for agent in constraint.affected(&node.paths) {
-            let set = self.replan(agent, &constraints)?;
+        for group in self.partition.groups_of(&constraint.affected(&node.paths)) {
+            let members = self.partition.members(group).to_vec();
+            let set = self.replan(&members, &constraints)?;
             if set.is_empty() {
                 return Ok(None);
             }
 
-            replanned.push((agent, set));
+            replanned.push((group, set));
         }
 
         Ok(Some(Child {
@@ -568,12 +657,24 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
         }))
     }
 
-    /// The Pareto-optimal paths of `agent` under `constraints`.
+    /// The Pareto-optimal plans of the group `members` under `constraints`.
     fn replan(
+        &mut self,
+        members: &[AgentId],
+        constraints: &[Restriction],
+    ) -> Result<ParetoSet<N>, Stop> {
+        match *members {
+            [agent] => self.replan_agent(agent, constraints),
+            _ => self.replan_group(members, constraints),
+        }
+    }
+
+    /// The Pareto-optimal paths of `agent` under `constraints`.
+    fn replan_agent(
         &self,
         agent: AgentId,
         constraints: &[Restriction],
-    ) -> Result<ParetoSet<N>, Interrupted> {
+    ) -> Result<ParetoSet<N>, Stop> {
         let costs = |from, to| (self.costs)(agent, from, to);
         let problem = Problem {
             graph: self.instance.graph(),
@@ -583,12 +684,47 @@ impl<'a, G: Graph, F: Fn(AgentId, Vertex, Vertex) -> [u32; N], const N: usize> S
             low_level: self.config.low_level,
         };
         let set = Restriction::set_for(agent, constraints);
-        let paths = pareto_paths(&problem, &set, &mut || self.is_exhausted()).ok_or(Interrupted)?;
+        let paths =
+            pareto_paths(&problem, &set, &mut |_| self.is_exhausted()).ok_or(Stop::LimitReached)?;
 
         Ok(paths
             .into_iter()
-            .map(|(path, cost)| (Rc::from(path), cost))
+            .map(|(path, cost)| (Plan::from([Rc::from(path)]), cost))
             .collect())
+    }
+
+    /// The Pareto-optimal joint plans of the merged group `members` under `constraints`. Its
+    /// expansions count as expansions of the run, so the budget bounds them.
+    fn replan_group(
+        &mut self,
+        members: &[AgentId],
+        constraints: &[Restriction],
+    ) -> Result<ParetoSet<N>, Stop> {
+        let group: Vec<Member<'_, N>> = members
+            .iter()
+            .map(|&id| Member {
+                id,
+                agent: self.instance.agents()[id],
+                constraints: Restriction::set_for(id, constraints),
+                heuristic: &self.heuristics[id],
+            })
+            .collect();
+        let mut is_exhausted = |expansions: u64| {
+            let mut stats = self.stats;
+            stats.expanded += expansions;
+
+            self.budget.borrow_mut().exhausted(&stats)
+        };
+        let (plans, expansions) = pareto_plans(
+            self.instance.graph(),
+            self.costs,
+            &group,
+            self.config.low_level,
+            &mut is_exhausted,
+        );
+        self.stats.expanded += expansions;
+
+        plans.map(ParetoSet::from).ok_or(Stop::LimitReached)
     }
 
     /// Opens `node` unless it is filtered.
@@ -607,7 +743,7 @@ mod tests {
     //! Unit tests for the front's Filter and Update.
 
     use super::*;
-    use crate::graph::AdjacencyList;
+    use crate::graph::{AdjacencyList, Grid};
     use crate::instance::Agent;
 
     /// Update drops a recorded solution that a later one dominates, and Filter then drops
@@ -623,7 +759,13 @@ mod tests {
         let mut search = Search::new(&instance, &costs, MoCbsConfig::default(), &mut budget);
         let node = |cost: [u32; 2]| {
             let path: Rc<[Vertex]> = Rc::from(alloc::vec![0, 1]);
-            Node::new(Vec::new(), alloc::vec![path], alloc::vec![cost], Vec::new())
+            Node::new(
+                Vec::new(),
+                Vec::new(),
+                Rc::from([(0, 0)]),
+                &[(Plan::from([path]), cost)],
+                Vec::new(),
+            )
         };
 
         search.record(&node([3, 3]));
@@ -635,5 +777,26 @@ mod tests {
         assert!(search.is_filtered(&[2, 2]));
         assert!(search.is_filtered(&[3, 4]));
         assert!(!search.is_filtered(&[1, 4]));
+    }
+
+    /// A joint loop is also found between a merged group and another agent: the repeated
+    /// configuration covers every agent of both groups. Two agents swap past a third one at
+    /// one passing place, waits are free in one objective and no budget stops the search.
+    #[test]
+    fn merges_a_group_with_a_third_agent() {
+        let grid = Grid::parse(&[".....", "@@.@@"]);
+        let agents = [(0, 4), (2, 2), (4, 0)]
+            .map(|(start, goal)| Agent { start, goal })
+            .to_vec();
+        let instance = Instance::new(grid, agents).expect("valid");
+        let costs = |_: AgentId, from: Vertex, to: Vertex| [1, u32::from(from != to)];
+
+        for config in [MoCbsConfig::plain(), MoCbsConfig::tree_by_tree()] {
+            let mut unlimited = |_: &Stats| false;
+            let mut search = Search::new(&instance, &costs, config, &mut unlimited);
+
+            assert_eq!(search.run(), ParetoOutcome::Complete);
+            assert_eq!(search.partition.group(0), [0, 1, 2]);
+        }
     }
 }

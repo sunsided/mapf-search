@@ -138,6 +138,7 @@ mod mdd;
 mod mo_cbs;
 mod movingai;
 mod mstar;
+mod partition;
 mod path;
 mod pbs;
 mod pibt;

@@ -238,7 +238,7 @@ unsolvability in general.
 `cbs_star(instance, objective, budget)` and `cbs_star_with(instance, config, budget)`: CBS
 that terminates on every instance, from "Complete Conflict-Based Search for Multi-Agent Path
 Finding" (arXiv 2612.24166). It is the CBS search above with a partition of the agents into
-groups (`cbs/merge.rs`). Every group starts as one agent.
+groups (`partition.rs`, `cbs/merge.rs`). Every group starts as one agent.
 
 - **Joint loop.** Each node keeps the conflicts split on its branch. Before a node is split
   on a conflict at time `t`, the search looks for the earliest split of the same conflict
@@ -1269,6 +1269,36 @@ rose to multiobjective-search's 1.86.
 - **Budget.** Neither search takes a budget; the adapter asks it instead (see Budget
   inside the low level).
 
+### Decision: merges end the search with free waits
+
+The paper needs positive costs to terminate, waits included. With a wait that is free in one
+objective, a branch can delay a conflict forever at no cost in that objective, so no found
+solution ever filters it. Target reasoning ends this at a parked goal only. Two agents that
+swap, or one that makes way and returns, still delay each other.
+
+MO-CBS therefore uses the merge rule of CBS* (`partition.rs`). A joint loop is the same
+conflict split earlier on the branch, plus a repeated joint configuration of the two groups in
+between. The two groups then merge and a new forest starts.
+
+- **Termination.** The rule never looks at costs. Every infinite branch has conflicts at
+  unbounded times, and so a joint loop. Every node has finitely many children, so each forest
+  is finite or ends in a merge, and there are at most `agents - 1` merges. This holds on
+  unsolvable instances too.
+- **Exactness.** The front carries over to the new forest: its plans are valid for any
+  partition, and Filter and Update do not depend on the constraints. The new forest covers
+  every plan again, with the Pareto set of a group in the place of an agent's.
+- **Coupled low level** (`mo_cbs/joint.rs`). NAMOA*dr or BOA* over the joint states, with the
+  sum of the agents' heuristics. The time stops after the last constraint, as in the coupled
+  low level of CBS*, so it needs no horizon.
+- **Budget.** Joint label expansions count as expansions of the run.
+- **Cost.** A merge is a heuristic on solvable instances. It mostly helps, also with positive
+  costs: on 48 random problems on the benchmark map (3 to 5 agents, hashed costs or free
+  waits, 500 ms each), plain and improved MO-CBS together finished 82 of 96 runs instead of
+  69, with equal fronts. It can also hurt: one problem with five agents went from 0.13 s to
+  3.8 s in the plain configuration (3 918 expansions before, 308 498 with merges).
+- **Alternative.** A cap on the conflict time would also end the search, but a safe cap is the
+  size of the joint state space, and the search would split up to that time.
+
 ### Improvements
 
 None of them changes the front; each is checked against the oracle in every combination.
@@ -1316,7 +1346,7 @@ built, so the checks inside the low level see completed expansions only and
 
 | Paper (arXiv:2101.03805v5) | Here | Status |
 | --- | --- | --- |
-| Problem: vector edge costs in `(0, inf)^M`, waits are self-loops with costs | `costs(from, to) -> [u32; N]`, `costs(v, v)` for waits; positive components documented as a requirement for termination, not checked | same |
+| Problem: vector edge costs in `(0, inf)^M`, waits are self-loops with costs | `costs(from, to) -> [u32; N]`, `costs(v, v)` for waits; zero components allowed | generalized |
 | Goal behaviour: not specified | goal-stay: pay until final arrival, free afterwards; the goal state needs `t > blocked_until(goal)` | our choice |
 | Vertex and edge (swap) conflicts, first conflict split into two constraints | `first_conflict`, `Constraint::resolving` | same |
 | Initialization: product of all agents' Pareto sets as roots (MO-CBS) | `Roots`, generated up front for `MoCbsConfig::plain()`; budget asked before each root | same |
@@ -1324,7 +1354,7 @@ built, so the checks inside the low level see completed expansions only and
 | Filter: drop a node weakly dominated by `C` (at pop and before insert) | `is_filtered` at pop and in `push` | same |
 | Update: drop solutions dominated by a new one, then add it | `record` | same |
 | One child per Pareto path of the constrained agent | `expand` | same |
-| Terminate when OPEN is empty; `C` is the front | `ParetoOutcome::Complete` | same |
+| Terminate when OPEN is empty; `C` is the front | `ParetoOutcome::Complete`; a joint loop merges two groups and starts a new forest | terminates on every instance |
 | MO-CBS-t: tree-by-tree, roots generated on demand | `MoCbsConfig::tree_by_tree()`; `improved()`, the default of `mo_cbs` and `MoCbsConfig`, is tree-by-tree too; `C` shared across trees | same |
 | MO-CBS-n: NAMOA*dr-st low level | `LowLevel::NamoaDr` (and `Auto` for `N != 2`) | same, via multiobjective-search |
 | MO-CBS-b: BOA*-st low level, two objectives | `LowLevel::Auto` with `N == 2` | same, via multiobjective-search |
@@ -1345,11 +1375,11 @@ built, so the checks inside the low level see completed expansions only and
   vectors is finite. This replaces the brief's "enumerate joint plans up to a horizon",
   which would need a horizon argument of its own.
 - **Properties** (`tests/it/mo_cbs.rs`, 48 cases each): random tiny grids with 2-3 agents
-  and random cost tables (components 1 to 3, per directed move and per wait): two
+  and random cost tables (components 0 to 3, per directed move and per wait): two
   objectives with shared and with per-agent costs, each over random configurations (all
   six switches drawn independently), three objectives (plain and improved), one weighted
   objective, and unit costs against the joint oracle's and CBS's optimal sum of costs.
-  On an unsolvable instance a run with the feasibility check must return `Unsolvable`.
+  On an unsolvable instance every run must return `Unsolvable`.
   On a solvable instance the run must be `Complete`, its cost vectors equal to the
   oracle's, and every plan must pass the oracle's plan checker and `first_conflict`, with
   its cost recomputed from the paths. Without the improvements MO-CBS splits like plain
@@ -1367,8 +1397,9 @@ built, so the checks inside the low level see completed expansions only and
 - **Hand cases:** a corridor swap with a risky pocket and a long safe loop, where every
   root conflicts and the front `[[8, 16], [9, 9]]` comes from conflict resolution (checked
   by hand), for plain, `-t` and improved; an unreachable goal (`Unsolvable`); a bare
-  corridor swap (`LimitReached` without the feasibility check, `Unsolvable` with it); a
-  single agent whose run a budget stops inside the low level. Unit tests cover the
+  corridor swap (`Unsolvable` in all 64 configurations, without a budget); two agents that
+  swap at a passing place and one that makes way and returns, with free waits (`Complete` in
+  all 64 configurations); a single agent whose run a budget stops inside the low level. Unit tests cover the
   combinations, conflict choice, bypass and the low-level interrupt.
 - **Benchmark** (`benches/mo_cbs.rs`, `--features multi-objective`): three agents on a
   6x6 grid with walls, two objectives with hashed edge costs in `1..=4` as in the paper's
@@ -1377,7 +1408,8 @@ built, so the checks inside the low level see completed expansions only and
   machine), so BOA*-st is about 1.6 times faster than NAMOA*dr-st here, in line with the
   paper's Table I. In a later, quieter run: about 105 ms for -b and -tb, 130 ms for -n and
   -tn, and 6 ms and 126 expansions for the improved configuration, feasibility check
-  included.
+  included. With merges, every variant takes 2.5 to 3 ms: 936 expansions, joint ones
+  included, for the paper's variants and 735 for the improved configuration.
 
 ## MAPF-LNS2 (Li et al. 2022)
 

@@ -45,7 +45,7 @@ use heuristic_search::{Budget, Stats};
 
 use self::cardinal::{Cardinality, cardinality, forced};
 use self::heuristic::PairKey;
-use self::merge::{Partition, Stop};
+use self::merge::Stop;
 pub use self::merge::{cbs_star, cbs_star_with};
 pub use self::ta::{cbs_ta, cbs_ta_with};
 pub use self::ua::{UaOutcome, UaResult, UaSolution, focbs, focbs_with};
@@ -57,6 +57,7 @@ use crate::graph::{Graph, Vertex};
 use crate::instance::{Agent, AgentId, Instance};
 use crate::low_level::{distance_tables, plan, plan_avoiding};
 use crate::mdd::Mdd;
+use crate::partition::Partition;
 use crate::path::{Objective, Path, makespan, path_cost, sum_of_costs};
 use crate::solution::{MapfResult, Outcome, Solution};
 
@@ -345,7 +346,7 @@ struct Node {
     /// The heuristic value ([`CbsConfig::heuristic`]); `0` if off.
     heuristic: u32,
     /// The conflicts split on the way from the root; empty unless the search merges groups
-    /// ([`Partition::merges`]).
+    /// ([`Search::merges`]).
     splits: Vec<Conflict>,
 }
 
@@ -400,7 +401,9 @@ struct Search<'a, G> {
     /// CBS and CBS-TA.
     unassigned: Option<ua::Unassigned>,
     /// Which agents are planned together: none for CBS, CBS-TA and FOCBS.
-    partition: Partition,
+    partition: Partition<Vec<Path>>,
+    /// Whether the search merges groups that are in a joint loop: `true` for CBS*.
+    merges: bool,
     /// What the search minimizes and how.
     config: CbsConfig,
     /// The open nodes.
@@ -441,6 +444,7 @@ impl<'a, G: Graph> Search<'a, G> {
         Self {
             graph,
             partition: Partition::singletons(starts.len()),
+            merges: false,
             starts,
             distances,
             goals,
@@ -529,7 +533,7 @@ impl<'a, G: Graph> Search<'a, G> {
         let agents = self.starts.len();
         let mut paths: Vec<Path> = vec![Vec::new(); agents];
         for (group, plan) in self.partition.plans() {
-            for (&agent, path) in group.iter().zip(plan) {
+            for (&agent, path) in group.iter().zip(plan.into_iter().flatten()) {
                 paths[agent].clone_from(path);
             }
         }
@@ -585,8 +589,12 @@ impl<'a, G: Graph> Search<'a, G> {
             }
         }
 
-        if self.partition.merges {
-            if !children.is_empty() && self.is_joint_loop(&parent, &conflict) {
+        if self.merges {
+            if !children.is_empty()
+                && self
+                    .partition
+                    .is_joint_loop(&parent.splits, &parent.paths, &conflict)
+            {
                 return self.merge_and_restart(parent.tree, &conflict, budget);
             }
 
@@ -651,9 +659,9 @@ impl<'a, G: Graph> Search<'a, G> {
         let affected = constraint.affected(&parent.paths);
         let groups: Vec<Vec<AgentId>> = self
             .partition
-            .closure(&affected)
+            .groups_of(&affected)
             .into_iter()
-            .map(<[AgentId]>::to_vec)
+            .map(|index| self.partition.members(index).to_vec())
             .collect();
         let mut paths = parent.paths.clone();
         let mut mdds = parent.mdds.clone();
