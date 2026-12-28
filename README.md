@@ -22,7 +22,7 @@ property tests, LaCAM\* goes on after its first plan until it proves the plan op
 [heuristic-search](https://github.com/sunsided/heuristic-search) as its single-agent low
 level, and reads the Moving AI `.map` and `.scen` benchmark formats.
 
-Part of the [planning and search crates](https://sunsided.github.io/planning-and-search/); see also this crate's [overview page](https://sunsided.github.io/planning-and-search/crates/mapf-search/).
+Part of the [planning and search crates](https://planningandsearch.rs/); see also this crate's [overview page](https://planningandsearch.rs/crates/mapf-search/).
 
 ## Who this is for
 
