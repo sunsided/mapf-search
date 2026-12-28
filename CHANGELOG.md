@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/sunsided/mapf-search/compare/v0.7.0...v0.8.0) - 2026-12-28
+
+### Added
+
+- Add Goal-Branching LaCAM
+
+### Changed
+
+- Do not copy temporary goals for each successor
+
 ## [0.7.0](https://github.com/sunsided/mapf-search/compare/v0.6.6...v0.7.0) - 2026-12-28
 
 ### Added
