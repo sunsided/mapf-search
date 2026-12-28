@@ -317,6 +317,11 @@ impl<G: Graph> Search<'_, G> {
     /// Merges the groups of the two agents of `conflict` in `tree`, plans them jointly and
     /// restarts from a new root.
     ///
+    /// The two groups are always different, because a joint plan has no conflict inside its
+    /// group. So each merge lowers the number of groups, and no pair merges twice. The new
+    /// root needs neither the constraints nor the splits of the old tree: the smaller
+    /// partition is the progress.
+    ///
     /// # Errors
     ///
     /// [`Stop::Unsolvable`] if the new group has no joint plan or the new root is proven
@@ -328,6 +333,11 @@ impl<G: Graph> Search<'_, G> {
         budget: &mut impl Budget<Stats>,
     ) -> Result<(), Stop> {
         let (a, b) = conflict.agents();
+        debug_assert!(
+            !self.partition.group(a).contains(&b),
+            "a joint plan has no conflict inside its group"
+        );
+
         let members = self.partition.union(a, b);
         let plan = self
             .replan_group(tree, &members, &[], budget)?
